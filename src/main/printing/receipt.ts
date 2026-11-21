@@ -1,0 +1,58 @@
+import { formatAmount } from '../../shared/pricing'
+import type { Order, Settings, ZReport } from '../../shared/types'
+
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
+const money = (p: number) => esc(formatAmount(p))
+const SAFE_LOGO = /^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/
+
+function page(s: Settings, body: string): string {
+  const w = s.paperWidth === 58 ? 58 : 80
+  const logo = SAFE_LOGO.test(s.logo) ? `<img class="logo" src="${s.logo}" alt="">` : ''
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<style>
+  @page { margin: 0; size: ${w}mm auto; }
+  * { box-sizing: border-box; }
+  body { margin: 0; width: ${w}mm; padding: 2mm 3mm 6mm; font-family: Tahoma, 'Segoe UI', Arial, sans-serif; font-size: ${w === 58 ? 11 : 13}px; color: #000; font-weight: 600; }
+  .c { text-align: center; } .logo { display: block; margin: 0 auto 2mm; max-width: 60%; max-height: 22mm; filter: grayscale(1) contrast(1.4); }
+  h1 { font-size: 1.5em; margin: 0 0 1mm; text-align: center; } .muted { font-size: .9em; text-align: center; }
+  .no { font-size: 2.4em; font-weight: 900; text-align: center; margin: 2mm 0 1mm; }
+  hr { border: 0; border-top: 1px dashed #000; margin: 2mm 0; }
+  table { width: 100%; border-collapse: collapse; } td { padding: .6mm 0; vertical-align: top; } td.n { text-align: left; white-space: nowrap; direction: ltr; unicode-bidi: isolate; }
+  .add { font-size: .88em; padding-right: 3mm; font-weight: 500; } .big td { font-size: 1.35em; font-weight: 900; }
+  .foot { text-align: center; margin-top: 3mm; }
+</style></head><body>${logo}<h1>${esc(s.shopName)}</h1>
+${s.address ? `<div class="muted">${esc(s.address)}</div>` : ''}${s.phone ? `<div class="muted">${esc(s.phone)}</div>` : ''}
+${body}</body></html>`
+}
+
+const row = (label: string, value: string, cls = '') => `<tr class="${cls}"><td>${label}</td><td class="n">${value}</td></tr>`
+
+export function receiptHtml(o: Order, s: Settings): string {
+  const lines = o.lines.map((l) => {
+    const title = l.kind === 'koshary' ? `كشري ${esc(l.name)}` : esc(l.name)
+    const unit = l.unitPrice + l.addons.reduce((a, b) => a + b.price, 0)
+    const addons = l.addons.map((a) => `<tr><td class="add">+ ${esc(a.name)}</td><td class="n add">${a.price ? money(a.price) : ''}</td></tr>`).join('')
+    return `<tr><td>${l.qty} × ${title}${l.qty > 1 ? ` <span class="add">(${money(unit)})</span>` : ''}</td><td class="n">${money(l.lineTotal)}</td></tr>${addons}`
+  }).join('')
+  const body = `<hr><div class="c">طلب رقم</div><div class="no">#${o.dailyNo}</div>
+<div class="c">${o.type === 'dine_in' ? 'صالة' : 'تيك أواي'}${o.status === 'cancelled' ? ' — ملغي' : ''}</div>
+<table>${row('التاريخ', esc(o.createdAt))}${row('الكاشير', esc(o.userName))}</table><hr>
+<table>${lines}</table><hr><table>
+${o.service || o.tax ? row('المجموع', money(o.subtotal)) : ''}
+${o.service ? row('خدمة', money(o.service)) : ''}${o.tax ? row('ضريبة', money(o.tax)) : ''}
+${row('الإجمالي', `${money(o.total)} ج.م`, 'big')}${row('المدفوع', money(o.received))}${row('الباقي', money(o.change))}
+</table>${s.footer ? `<div class="foot">${esc(s.footer)}</div>` : ''}`
+  return page(s, body)
+}
+
+export function zReportHtml(z: ZReport, s: Settings): string {
+  const body = `<hr><div class="no" style="font-size:1.6em">تقرير إغلاق وردية</div>
+<table>${row('الوردية', `#${z.shiftId}`)}${row('فتحها', esc(z.openedBy))}${row('من', esc(z.openedAt))}${row('إلى', esc(z.closedAt ?? '-'))}</table><hr>
+<table>${row('عدد الطلبات', String(z.ordersCount))}${row('المبيعات', money(z.revenue))}
+${row('طلبات ملغاة', `${z.cancelledCount} (${money(z.cancelledTotal)})`)}</table><hr>
+<table>${row('نقدية البداية', money(z.openingCash))}${row('النقدية المتوقعة', money(z.expectedCash), 'big')}
+${row('النقدية الفعلية', z.countedCash == null ? '-' : money(z.countedCash))}
+${row('الفرق', z.difference == null ? '-' : money(z.difference), 'big')}</table>`
+  return page(s, body)
+}

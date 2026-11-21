@@ -1,0 +1,164 @@
+import { describe, it, expect, beforeEach } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
+import { openDb } from './schema'
+import { Repo, PosError } from './repo'
+import type { CartLine } from '../../shared/pricing'
+
+let repo: Repo
+const at = (iso: string) => new Date(iso)
+
+beforeEach(() => {
+  repo = new Repo(openDb(new DatabaseSync(':memory:')))
+})
+
+const largeOnions = (qty = 2): CartLine => {
+  const size = repo.listSizes().find((s) => s.name === 'كبير')!
+  const addon = repo.listAddons().find((a) => a.name === 'بصل مقرمش')!
+  return { kind: 'koshary', refId: size.id, name: size.name, unitPrice: size.price, addons: [{ id: addon.id, name: addon.name, price: addon.price }], qty }
+}
+
+function adminId() { return repo.verifyPin('0000')!.id }
+
+describe('seed', () => {
+  it('creates 4 sizes, add-ons, and an admin with PIN 0000 that must change it', () => {
+    expect(repo.listSizes().map((s) => s.name)).toEqual(['صغير', 'وسط', 'كبير', 'عائلي'])
+    expect(repo.listAddons().length).toBeGreaterThan(0)
+    const u = repo.verifyPin('0000')!
+    expect(u.role).toBe('admin')
+    expect(u.mustChangePin).toBe(true)
+  })
+  it('seeding twice does not duplicate', () => {
+    const db = new DatabaseSync(':memory:')
+    openDb(db); openDb(db)
+    expect(new Repo(db).listSizes().length).toBe(4)
+  })
+})
+
+describe('users and PINs', () => {
+  it('stores PINs hashed, rejects wrong PIN', () => {
+    expect(repo.verifyPin('1234')).toBeNull()
+    const row = repo.db.prepare('SELECT pin_hash FROM users').get() as { pin_hash: string }
+    expect(row.pin_hash).not.toContain('0000')
+  })
+  it('rejects non 4-digit PINs and duplicate PINs', () => {
+    expect(() => repo.createUser({ name: 'أحمد', pin: '12', role: 'cashier' })).toThrow(PosError)
+    repo.createUser({ name: 'أحمد', pin: '1111', role: 'cashier' })
+    expect(() => repo.createUser({ name: 'محمد', pin: '1111', role: 'cashier' })).toThrow(PosError)
+  })
+  it('changePin clears mustChangePin', () => {
+    const id = adminId()
+    repo.changePin(id, '9876')
+    expect(repo.verifyPin('0000')).toBeNull()
+    expect(repo.verifyPin('9876')!.mustChangePin).toBe(false)
+  })
+  it('inactive users cannot log in', () => {
+    const u = repo.createUser({ name: 'أحمد', pin: '1111', role: 'cashier' })
+    repo.updateUser(u.id, { active: false })
+    expect(repo.verifyPin('1111')).toBeNull()
+  })
+})
+
+describe('shifts', () => {
+  it('requires an open shift to sell', () => {
+    expect(() => repo.createOrder({ clientRef: 'a', userId: adminId(), type: 'takeaway', lines: [largeOnions()], received: 10000 }, at('2026-11-21T12:00:00'))).toThrow(/وردية/)
+  })
+  it('only one open shift at a time', () => {
+    repo.openShift(adminId(), 50000)
+    expect(() => repo.openShift(adminId(), 0)).toThrow(PosError)
+  })
+  it('AC7: z-report expected vs counted', () => {
+    const uid = adminId()
+    repo.openShift(uid, 50000)
+    // two orders of 600 = 1200 total cash sales
+    const item = repo.createItem({ name: 'طبق', price: 60000 })
+    const line: CartLine = { kind: 'item', refId: item.id, name: 'x', unitPrice: 60000, addons: [], qty: 1 }
+    repo.createOrder({ clientRef: '1', userId: uid, type: 'takeaway', lines: [line], received: 60000 }, at('2026-11-21T12:00:00'))
+    repo.createOrder({ clientRef: '2', userId: uid, type: 'takeaway', lines: [line], received: 60000 }, at('2026-11-21T12:05:00'))
+    const z = repo.closeShift(uid, 169000, at('2026-11-21T22:00:00'))
+    expect(z.ordersCount).toBe(2)
+    expect(z.revenue).toBe(120000)
+    expect(z.expectedCash).toBe(170000)
+    expect(z.difference).toBe(-1000)
+    expect(repo.currentShift()).toBeNull()
+  })
+})
+
+describe('orders', () => {
+  beforeEach(() => { repo.openShift(adminId(), 0) })
+
+  it('saves totals and snapshot lines', () => {
+    const o = repo.createOrder({ clientRef: 'x1', userId: adminId(), type: 'dine_in', lines: [largeOnions()], received: 20000 }, at('2026-11-21T12:00:00'))
+    const size = repo.listSizes().find((s) => s.name === 'كبير')!
+    const addon = repo.listAddons().find((a) => a.name === 'بصل مقرمش')!
+    expect(o.total).toBe((size.price + addon.price) * 2)
+    expect(o.change).toBe(20000 - o.total)
+    expect(o.lines[0].addons[0].name).toBe('بصل مقرمش')
+    expect(o.type).toBe('dine_in')
+  })
+
+  it('AC5: price changes do not alter past orders', () => {
+    const o = repo.createOrder({ clientRef: 'x1', userId: adminId(), type: 'takeaway', lines: [largeOnions(1)], received: 100000 }, at('2026-11-21T12:00:00'))
+    const size = repo.listSizes().find((s) => s.name === 'كبير')!
+    repo.updateSize(size.id, { price: size.price + 500 })
+    expect(repo.getOrder(o.id)!.total).toBe(o.total)
+    expect(repo.getOrder(o.id)!.lines[0].unitPrice).toBe(size.price)
+  })
+
+  it('AC3: daily number restarts each local day', () => {
+    const uid = adminId()
+    const mk = (ref: string, iso: string) => repo.createOrder({ clientRef: ref, userId: uid, type: 'takeaway', lines: [largeOnions(1)], received: 100000 }, at(iso))
+    expect(mk('a', '2026-11-21T10:00:00').dailyNo).toBe(1)
+    expect(mk('b', '2026-11-21T23:59:00').dailyNo).toBe(2)
+    expect(mk('c', '2026-11-22T00:01:00').dailyNo).toBe(1)
+  })
+
+  it('double submit with the same clientRef returns the same order', () => {
+    const input = { clientRef: 'dup', userId: adminId(), type: 'takeaway' as const, lines: [largeOnions(1)], received: 100000 }
+    const a = repo.createOrder(input, at('2026-11-21T12:00:00'))
+    const b = repo.createOrder(input, at('2026-11-21T12:00:01'))
+    expect(b.id).toBe(a.id)
+    expect(repo.listOrders({ from: '2026-11-21', to: '2026-11-21' }).length).toBe(1)
+  })
+
+  it('rejects empty cart, bad qty and insufficient cash', () => {
+    const uid = adminId()
+    const base = { userId: uid, type: 'takeaway' as const, received: 100000 }
+    expect(() => repo.createOrder({ ...base, clientRef: '1', lines: [] }, at('2026-11-21T12:00:00'))).toThrow(PosError)
+    expect(() => repo.createOrder({ ...base, clientRef: '2', lines: [largeOnions(0)] }, at('2026-11-21T12:00:00'))).toThrow(PosError)
+    expect(() => repo.createOrder({ ...base, clientRef: '3', lines: [largeOnions(100)] }, at('2026-11-21T12:00:00'))).toThrow(PosError)
+    expect(() => repo.createOrder({ ...base, clientRef: '4', lines: [largeOnions(1)], received: 1 }, at('2026-11-21T12:00:00'))).toThrow(PosError)
+  })
+
+  it('uses current DB prices, not prices sent by the client', () => {
+    const tampered = { ...largeOnions(1), unitPrice: 1 }
+    const o = repo.createOrder({ clientRef: 't', userId: adminId(), type: 'takeaway', lines: [tampered], received: 100000 }, at('2026-11-21T12:00:00'))
+    expect(o.lines[0].unitPrice).toBe(repo.listSizes().find((s) => s.name === 'كبير')!.price)
+  })
+
+  it('applies tax and service from settings', () => {
+    repo.setSettings({ taxPct: 14, servicePct: 12 })
+    const line: CartLine = { kind: 'item', refId: 0, name: 'x', unitPrice: 4000, addons: [], qty: 1 }
+    const item = repo.createItem({ name: 'بيبسي', price: 4000 })
+    const o = repo.createOrder({ clientRef: 'r', userId: adminId(), type: 'takeaway', lines: [{ ...line, refId: item.id }], received: 100000 }, at('2026-11-21T12:00:00'))
+    expect([o.subtotal, o.service, o.tax, o.total]).toEqual([4000, 480, 627, 5107])
+  })
+})
+
+describe('cancel (AC6)', () => {
+  it('cashier cannot cancel; admin can with reason and it leaves revenue', () => {
+    const admin = adminId()
+    const cashier = repo.createUser({ name: 'أحمد', pin: '1111', role: 'cashier' })
+    repo.openShift(cashier.id, 0)
+    const o = repo.createOrder({ clientRef: 'c', userId: cashier.id, type: 'takeaway', lines: [largeOnions(1)], received: 100000 }, at('2026-11-21T12:00:00'))
+    expect(() => repo.cancelOrder(o.id, cashier.id, 'خطأ')).toThrow(/مدير/)
+    expect(() => repo.cancelOrder(o.id, admin, '')).toThrow(PosError)
+    expect(repo.cancelOrder(o.id, admin, 'طلب خطأ').status).toBe('cancelled')
+    expect(() => repo.cancelOrder(o.id, admin, 'مرة أخرى')).toThrow(/بالفعل/)
+    const z = repo.shiftReport(o.shiftId)
+    expect(z.revenue).toBe(0)
+    expect(z.cancelledCount).toBe(1)
+  })
+  it('cannot deactivate the last admin', () => {
+    expect(() => repo.updateUser(adminId(), { active: false })).toThrow(/آخر مدير/)
+  })
+})

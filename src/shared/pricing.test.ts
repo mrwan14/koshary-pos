@@ -1,0 +1,69 @@
+import { describe, it, expect } from 'vitest'
+import { lineTotal, computeTotals, changeDue, formatEGP, toPiasters, type CartLine } from './pricing'
+
+const large = (qty: number, addons: { id: number; name: string; price: number }[] = []): CartLine => ({
+  kind: 'koshary', refId: 3, name: 'كبير', unitPrice: 4000, addons, qty
+})
+
+describe('lineTotal', () => {
+  it('multiplies (size + addons) by quantity', () => {
+    expect(lineTotal(large(2, [{ id: 1, name: 'بصل', price: 500 }]))).toBe(9000)
+  })
+  it('handles simple items', () => {
+    expect(lineTotal({ kind: 'item', refId: 1, name: 'بيبسي', unitPrice: 1500, addons: [], qty: 3 })).toBe(4500)
+  })
+})
+
+describe('computeTotals', () => {
+  it('AC1: 2x Large + onions = 90.00 with no tax/service', () => {
+    const t = computeTotals([large(2, [{ id: 1, name: 'بصل', price: 500 }])], { taxPct: 0, servicePct: 0 })
+    expect(t).toEqual({ subtotal: 9000, service: 0, tax: 0, total: 9000 })
+  })
+  it('applies service on subtotal and tax on subtotal+service, rounded to piasters', () => {
+    const t = computeTotals([large(1)], { taxPct: 14, servicePct: 12 })
+    expect(t.service).toBe(480)
+    expect(t.tax).toBe(627) // 14% of 4480 = 627.2
+    expect(t.total).toBe(4000 + 480 + 627)
+  })
+  it('empty cart totals zero', () => {
+    expect(computeTotals([], { taxPct: 14, servicePct: 12 }).total).toBe(0)
+  })
+})
+
+describe('changeDue', () => {
+  it('AC2: received 100 for 90 -> 10', () => {
+    expect(changeDue(9000, 10000)).toBe(1000)
+  })
+  it('AC2: received less than total -> null', () => {
+    expect(changeDue(9000, 8000)).toBeNull()
+  })
+  it('exact amount -> 0', () => {
+    expect(changeDue(9000, 9000)).toBe(0)
+  })
+})
+
+describe('money helpers', () => {
+  it('toPiasters parses strings and numbers safely', () => {
+    expect(toPiasters('12.5')).toBe(1250)
+    expect(toPiasters(0.1 + 0.2)).toBe(30)
+    expect(toPiasters('abc')).toBeNull()
+    expect(toPiasters('-5')).toBeNull()
+  })
+  it('formatEGP drops .00 and keeps decimals otherwise', () => {
+    expect(formatEGP(9000)).toBe('90 ج.م')
+    expect(formatEGP(1250)).toBe('12.50 ج.م')
+    expect(formatEGP(5762500)).toBe('57,625 ج.م')
+    expect(formatEGP(-1000)).toBe('-10 ج.م')
+  })
+})
+
+describe('input amounts (regression: separators broke pay/price inputs)', () => {
+  it('toInputAmount has no separators and round-trips through toPiasters', async () => {
+    const { toInputAmount } = await import('./pricing')
+    for (const p of [0, 1250, 123456, 5762500]) expect(toPiasters(toInputAmount(p))).toBe(p)
+    expect(toInputAmount(123456)).toBe('1234.56')
+  })
+  it('toPiasters tolerates thousands separators', () => {
+    expect(toPiasters('1,250')).toBe(125000)
+  })
+})

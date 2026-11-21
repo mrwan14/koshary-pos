@@ -1,0 +1,61 @@
+/** All money values are integer piasters (1 EGP = 100). */
+export type Piasters = number
+
+export interface CartAddon { id: number; name: string; price: Piasters }
+
+export interface CartLine {
+  kind: 'koshary' | 'item'
+  /** size id for koshary, item id for items */
+  refId: number
+  name: string
+  unitPrice: Piasters
+  addons: CartAddon[]
+  qty: number
+}
+
+export interface Rates { taxPct: number; servicePct: number }
+export interface Totals { subtotal: Piasters; service: Piasters; tax: Piasters; total: Piasters }
+
+export const MAX_QTY = 99
+export const MAX_RECEIVED: Piasters = 100_000 * 100
+
+export function lineUnit(line: CartLine): Piasters {
+  return line.unitPrice + line.addons.reduce((s, a) => s + a.price, 0)
+}
+
+export function lineTotal(line: CartLine): Piasters {
+  return lineUnit(line) * line.qty
+}
+
+export function computeTotals(lines: CartLine[], rates: Rates): Totals {
+  const subtotal = lines.reduce((s, l) => s + lineTotal(l), 0)
+  const service = Math.round((subtotal * rates.servicePct) / 100)
+  const tax = Math.round(((subtotal + service) * rates.taxPct) / 100)
+  return { subtotal, service, tax, total: subtotal + service + tax }
+}
+
+/** Returns change in piasters, or null when the received amount does not cover the total. */
+export function changeDue(total: Piasters, received: Piasters): Piasters | null {
+  return received >= total ? received - total : null
+}
+
+export function toPiasters(v: string | number): Piasters | null {
+  const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, '').trim())
+  if (!Number.isFinite(n) || n < 0 || (typeof v === 'string' && v.trim() === '')) return null
+  return Math.round(n * 100)
+}
+
+export function formatAmount(p: Piasters): string {
+  const whole = p % 100 === 0
+  return (p / 100).toLocaleString('en-US', { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2 })
+}
+
+/** Plain amount for editable inputs: no thousands separators, "12.5" style. */
+export function toInputAmount(p: Piasters): string {
+  const s = (p / 100).toFixed(2)
+  return s.endsWith('.00') ? s.slice(0, -3) : s
+}
+
+export function formatEGP(p: Piasters): string {
+  return `${formatAmount(p)} ج.م`
+}

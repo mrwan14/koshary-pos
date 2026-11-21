@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="#D9480F"/>
+  <!-- steam -->
+  <g fill="none" stroke="#FFF8F0" stroke-width="34" stroke-linecap="round" opacity=".9">
+    <path d="M400 330c-30-40 30-70 0-115"/><path d="M512 310c-30-40 30-70 0-115"/><path d="M624 330c-30-40 30-70 0-115"/>
+  </g>
+  <!-- koshary mound: lentil brown, crispy onions, tomato sauce -->
+  <path d="M250 560c20-120 140-190 262-190s242 70 262 190z" fill="#8C5A2B"/>
+  <path d="M330 520c50-70 120-95 182-95s132 25 182 95c-60-30-120-40-182-40s-122 10-182 40z" fill="#C92A2A"/>
+  <g fill="#F4C27A"><circle cx="420" cy="470" r="16"/><circle cx="512" cy="448" r="16"/><circle cx="600" cy="472" r="16"/><circle cx="470" cy="505" r="13"/><circle cx="560" cy="508" r="13"/></g>
+  <!-- bowl -->
+  <path d="M210 560h604c0 150-130 250-302 250S210 710 210 560z" fill="#FFF8F0"/>
+  <rect x="380" y="790" width="264" height="44" rx="22" fill="#FFF8F0"/>
+</svg>

@@ -1,0 +1,301 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { computeTotals, MAX_QTY, MAX_RECEIVED, type CartLine } from '../../shared/pricing'
+import {
+  DEFAULT_SETTINGS, type CreateOrderInput, type MenuEntry, type Order, type OrderLine, type Role,
+  type Settings, type Shift, type User, type ZReport
+} from '../../shared/types'
+import { checkPin, hashPin, isValidPin } from './pin'
+import { localDate } from '../../shared/dates'
+
+export { localDate }
+
+/** Error with an Arabic message safe to show to the cashier. */
+export class PosError extends Error {
+  constructor(message: string) { super(message); this.name = 'PosError' }
+}
+
+type Row = Record<string, any>
+type MenuTable = 'sizes' | 'addons' | 'items'
+
+const pad = (n: number) => String(n).padStart(2, '0')
+export const localDateTime = (d: Date) => `${localDate(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+
+const toUser = (r: Row): User => ({ id: r.id, name: r.name, role: r.role, active: !!r.active, mustChangePin: !!r.must_change_pin })
+const toMenu = (r: Row): MenuEntry => ({ id: r.id, name: r.name, price: r.price, sort: r.sort, active: !!r.active })
+
+function validPrice(p: unknown): p is number {
+  return Number.isInteger(p) && (p as number) >= 0 && (p as number) <= MAX_RECEIVED
+}
+function validName(n: unknown): n is string {
+  return typeof n === 'string' && n.trim().length > 0 && n.length <= 60
+}
+
+export class Repo {
+  constructor(public readonly db: DatabaseSync) {}
+
+  private tx<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const r = fn()
+      this.db.exec('COMMIT')
+      return r
+    } catch (e) {
+      this.db.exec('ROLLBACK')
+      throw e
+    }
+  }
+
+  audit(userId: number | null, action: string, details?: unknown) {
+    this.db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
+      .run(userId, action, details === undefined ? null : JSON.stringify(details))
+  }
+
+  // ---------- menu ----------
+  private listMenu(table: MenuTable, includeInactive: boolean): MenuEntry[] {
+    const where = includeInactive ? '' : 'WHERE active = 1'
+    return (this.db.prepare(`SELECT * FROM ${table} ${where} ORDER BY sort, id`).all() as Row[]).map(toMenu)
+  }
+  private createMenu(table: MenuTable, e: { name: string; price: number }): MenuEntry {
+    if (!validName(e.name)) throw new PosError('الاسم مطلوب')
+    if (!validPrice(e.price)) throw new PosError('السعر غير صحيح')
+    const { m } = this.db.prepare(`SELECT COALESCE(MAX(sort), -1) + 1 AS m FROM ${table}`).get() as { m: number }
+    const r = this.db.prepare(`INSERT INTO ${table} (name, price, sort) VALUES (?, ?, ?)`).run(e.name.trim(), e.price, m)
+    return toMenu(this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(Number(r.lastInsertRowid)) as Row)
+  }
+  private updateMenu(table: MenuTable, id: number, p: Partial<Pick<MenuEntry, 'name' | 'price' | 'active' | 'sort'>>): MenuEntry {
+    const cur = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as Row | undefined
+    if (!cur) throw new PosError('العنصر غير موجود')
+    const name = p.name ?? cur.name
+    const price = p.price ?? cur.price
+    if (!validName(name)) throw new PosError('الاسم مطلوب')
+    if (!validPrice(price)) throw new PosError('السعر غير صحيح')
+    const active = p.active === undefined ? cur.active : p.active ? 1 : 0
+    const sort = p.sort ?? cur.sort
+    this.db.prepare(`UPDATE ${table} SET name = ?, price = ?, active = ?, sort = ? WHERE id = ?`).run(name.trim(), price, active, sort, id)
+    return toMenu(this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as Row)
+  }
+
+  listSizes(all = false) { return this.listMenu('sizes', all) }
+  updateSize(id: number, p: Partial<MenuEntry>) { return this.updateMenu('sizes', id, p) }
+  listAddons(all = false) { return this.listMenu('addons', all) }
+  createAddon(e: { name: string; price: number }) { return this.createMenu('addons', e) }
+  updateAddon(id: number, p: Partial<MenuEntry>) { return this.updateMenu('addons', id, p) }
+  listItems(all = false) { return this.listMenu('items', all) }
+  createItem(e: { name: string; price: number }) { return this.createMenu('items', e) }
+  updateItem(id: number, p: Partial<MenuEntry>) { return this.updateMenu('items', id, p) }
+
+  // ---------- users ----------
+  listUsers(): User[] {
+    return (this.db.prepare('SELECT * FROM users ORDER BY id').all() as Row[]).map(toUser)
+  }
+  getUser(id: number): User | null {
+    const r = this.db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Row | undefined
+    return r ? toUser(r) : null
+  }
+  verifyPin(pin: string): User | null {
+    if (!isValidPin(pin)) return null
+    const rows = this.db.prepare('SELECT * FROM users WHERE active = 1').all() as Row[]
+    const r = rows.find((u) => checkPin(pin, u.pin_hash))
+    return r ? toUser(r) : null
+  }
+  private assertPinFree(pin: string, exceptId?: number) {
+    const rows = this.db.prepare('SELECT id, pin_hash FROM users').all() as Row[]
+    if (rows.some((u) => u.id !== exceptId && checkPin(pin, u.pin_hash))) throw new PosError('هذا الرقم السري مستخدم لموظف آخر')
+  }
+  createUser(u: { name: string; pin: string; role: Role }): User {
+    if (!validName(u.name)) throw new PosError('الاسم مطلوب')
+    if (!isValidPin(u.pin)) throw new PosError('الرقم السري يجب أن يكون 4 أرقام')
+    if (u.role !== 'admin' && u.role !== 'cashier') throw new PosError('الصلاحية غير صحيحة')
+    this.assertPinFree(u.pin)
+    const r = this.db.prepare('INSERT INTO users (name, pin_hash, role) VALUES (?, ?, ?)').run(u.name.trim(), hashPin(u.pin), u.role)
+    return this.getUser(Number(r.lastInsertRowid))!
+  }
+  updateUser(id: number, p: { name?: string; role?: Role; active?: boolean; pin?: string }): User {
+    const cur = this.getUser(id)
+    if (!cur) throw new PosError('الموظف غير موجود')
+    const name = p.name ?? cur.name
+    const role = p.role ?? cur.role
+    const active = p.active ?? cur.active
+    if (!validName(name)) throw new PosError('الاسم مطلوب')
+    if (cur.role === 'admin' && cur.active && (role !== 'admin' || !active)) {
+      const { n } = this.db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND active = 1").get() as { n: number }
+      if (n <= 1) throw new PosError('لا يمكن إيقاف آخر مدير')
+    }
+    this.db.prepare('UPDATE users SET name = ?, role = ?, active = ? WHERE id = ?').run(name.trim(), role, active ? 1 : 0, id)
+    if (p.pin !== undefined) this.changePin(id, p.pin, false)
+    return this.getUser(id)!
+  }
+  changePin(id: number, pin: string, clearMustChange = true) {
+    if (!isValidPin(pin)) throw new PosError('الرقم السري يجب أن يكون 4 أرقام')
+    if (pin === '0000') throw new PosError('اختر رقماً سرياً غير 0000')
+    this.assertPinFree(pin, id)
+    this.db.prepare(`UPDATE users SET pin_hash = ?${clearMustChange ? ', must_change_pin = 0' : ''} WHERE id = ?`).run(hashPin(pin), id)
+  }
+
+  // ---------- internal key/value (not user settings) ----------
+  getMeta(key: string): string {
+    const r = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(`meta.${key}`) as { value: string } | undefined
+    return r ? JSON.parse(r.value) : ''
+  }
+  setMeta(key: string, value: string) {
+    this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(`meta.${key}`, JSON.stringify(value))
+  }
+
+  // ---------- settings ----------
+  getSettings(): Settings {
+    const rows = this.db.prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[]
+    const s: Settings = { ...DEFAULT_SETTINGS }
+    for (const { key, value } of rows) {
+      if (key in s) (s as any)[key] = JSON.parse(value)
+    }
+    return s
+  }
+  setSettings(p: Partial<Settings>): Settings {
+    const allowed = Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]
+    for (const k of ['taxPct', 'servicePct'] as const) {
+      if (p[k] !== undefined && !(typeof p[k] === 'number' && p[k]! >= 0 && p[k]! <= 100)) throw new PosError('النسبة يجب أن تكون بين 0 و 100')
+    }
+    if (p.paperWidth !== undefined && p.paperWidth !== 80 && p.paperWidth !== 58) throw new PosError('عرض الورق غير صحيح')
+    const stmt = this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    for (const k of allowed) if (p[k] !== undefined) stmt.run(k, JSON.stringify(p[k]))
+    return this.getSettings()
+  }
+
+  // ---------- shifts ----------
+  private toShift(r: Row): Shift {
+    return { id: r.id, userId: r.user_id, userName: r.user_name, openedAt: r.opened_at, openingCash: r.opening_cash, closedAt: r.closed_at, countedCash: r.counted_cash }
+  }
+  currentShift(): Shift | null {
+    const r = this.db.prepare('SELECT s.*, u.name AS user_name FROM shifts s JOIN users u ON u.id = s.user_id WHERE s.closed_at IS NULL ORDER BY s.id DESC LIMIT 1').get() as Row | undefined
+    return r ? this.toShift(r) : null
+  }
+  openShift(userId: number, openingCash: number, now = new Date()): Shift {
+    if (!validPrice(openingCash)) throw new PosError('مبلغ البداية غير صحيح')
+    return this.tx(() => {
+      if (this.currentShift()) throw new PosError('توجد وردية مفتوحة بالفعل')
+      this.db.prepare('INSERT INTO shifts (user_id, opened_at, opening_cash) VALUES (?, ?, ?)').run(userId, localDateTime(now), openingCash)
+      this.audit(userId, 'shift.open', { openingCash })
+      return this.currentShift()!
+    })
+  }
+  shiftReport(shiftId: number): ZReport {
+    const s = this.db.prepare('SELECT s.*, u.name AS user_name FROM shifts s JOIN users u ON u.id = s.user_id WHERE s.id = ?').get(shiftId) as Row | undefined
+    if (!s) throw new PosError('الوردية غير موجودة')
+    const agg = this.db.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN status = 'paid' THEN 1 END), 0) AS paid_n,
+        COALESCE(SUM(CASE WHEN status = 'paid' THEN total END), 0) AS paid_total,
+        COALESCE(SUM(CASE WHEN status = 'cancelled' THEN 1 END), 0) AS c_n,
+        COALESCE(SUM(CASE WHEN status = 'cancelled' THEN total END), 0) AS c_total
+      FROM orders WHERE shift_id = ?`).get(shiftId) as Row
+    const expectedCash = s.opening_cash + agg.paid_total
+    return {
+      shiftId, openedAt: s.opened_at, closedAt: s.closed_at, openedBy: s.user_name,
+      openingCash: s.opening_cash, ordersCount: agg.paid_n, revenue: agg.paid_total,
+      cancelledCount: agg.c_n, cancelledTotal: agg.c_total, expectedCash,
+      countedCash: s.counted_cash, difference: s.counted_cash == null ? null : s.counted_cash - expectedCash
+    }
+  }
+  closeShift(userId: number, countedCash: number, now = new Date()): ZReport {
+    if (!validPrice(countedCash)) throw new PosError('المبلغ غير صحيح')
+    return this.tx(() => {
+      const cur = this.currentShift()
+      if (!cur) throw new PosError('لا توجد وردية مفتوحة')
+      this.db.prepare('UPDATE shifts SET closed_at = ?, closed_by = ?, counted_cash = ? WHERE id = ?').run(localDateTime(now), userId, countedCash, cur.id)
+      this.audit(userId, 'shift.close', { shiftId: cur.id, countedCash })
+      return this.shiftReport(cur.id)
+    })
+  }
+
+  // ---------- orders ----------
+  /** Re-prices each line from the database so the renderer cannot change prices. */
+  private priceLines(lines: CartLine[]): CartLine[] {
+    if (!Array.isArray(lines) || lines.length === 0) throw new PosError('الطلب فارغ')
+    if (lines.length > 200) throw new PosError('عدد الأصناف كبير جداً')
+    const sizes = new Map(this.listSizes().map((s) => [s.id, s]))
+    const items = new Map(this.listItems().map((s) => [s.id, s]))
+    const addons = new Map(this.listAddons().map((s) => [s.id, s]))
+    return lines.map((l) => {
+      if (!Number.isInteger(l.qty) || l.qty < 1 || l.qty > MAX_QTY) throw new PosError(`الكمية يجب أن تكون بين 1 و ${MAX_QTY}`)
+      const src = l.kind === 'koshary' ? sizes.get(l.refId) : l.kind === 'item' ? items.get(l.refId) : undefined
+      if (!src) throw new PosError('صنف غير متاح، حدّث الصفحة')
+      const lineAddons = l.kind === 'koshary' ? (l.addons ?? []).map((a) => {
+        const ad = addons.get(a.id)
+        if (!ad) throw new PosError('إضافة غير متاحة، حدّث الصفحة')
+        return { id: ad.id, name: ad.name, price: ad.price }
+      }) : []
+      return { kind: l.kind, refId: src.id, name: src.name, unitPrice: src.price, addons: lineAddons, qty: l.qty }
+    })
+  }
+
+  createOrder(input: CreateOrderInput, now = new Date()): Order {
+    if (typeof input.clientRef !== 'string' || input.clientRef.length < 1 || input.clientRef.length > 64) throw new PosError('طلب غير صحيح')
+    const existing = this.db.prepare('SELECT id FROM orders WHERE client_ref = ?').get(input.clientRef) as Row | undefined
+    if (existing) return this.getOrder(existing.id)!
+    if (input.type !== 'dine_in' && input.type !== 'takeaway') throw new PosError('نوع الطلب غير صحيح')
+    if (!validPrice(input.received)) throw new PosError('المبلغ المستلم غير صحيح')
+
+    return this.tx(() => {
+      const shift = this.currentShift()
+      if (!shift) throw new PosError('افتح الوردية أولاً')
+      const lines = this.priceLines(input.lines)
+      const s = this.getSettings()
+      const t = computeTotals(lines, { taxPct: s.taxPct, servicePct: s.servicePct })
+      if (input.received < t.total) throw new PosError('المبلغ المستلم أقل من الإجمالي')
+      const date = localDate(now)
+      const { n } = this.db.prepare('SELECT COALESCE(MAX(daily_no), 0) + 1 AS n FROM orders WHERE business_date = ?').get(date) as { n: number }
+      const r = this.db.prepare(`INSERT INTO orders (client_ref, daily_no, business_date, created_at, hour, type, subtotal, service, tax, total, received, change, user_id, shift_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(input.clientRef, n, date, localDateTime(now), now.getHours(), input.type, t.subtotal, t.service, t.tax, t.total, input.received, input.received - t.total, input.userId, shift.id)
+      const orderId = Number(r.lastInsertRowid)
+      const insLine = this.db.prepare('INSERT INTO order_lines (order_id, kind, ref_id, name, unit_price, qty, line_total) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      const insAddon = this.db.prepare('INSERT INTO order_line_addons (line_id, addon_id, name, price) VALUES (?, ?, ?, ?)')
+      for (const l of lines) {
+        const unit = l.unitPrice + l.addons.reduce((a, b) => a + b.price, 0)
+        const lr = insLine.run(orderId, l.kind, l.refId, l.name, l.unitPrice, l.qty, unit * l.qty)
+        for (const a of l.addons) insAddon.run(Number(lr.lastInsertRowid), a.id, a.name, a.price)
+      }
+      return this.getOrder(orderId)!
+    })
+  }
+
+  private toOrder(r: Row, lines: OrderLine[]): Order {
+    return {
+      id: r.id, dailyNo: r.daily_no, businessDate: r.business_date, createdAt: r.created_at, type: r.type,
+      subtotal: r.subtotal, service: r.service, tax: r.tax, total: r.total, received: r.received, change: r.change,
+      status: r.status, userId: r.user_id, userName: r.user_name, shiftId: r.shift_id, cancelReason: r.cancel_reason, lines
+    }
+  }
+
+  getOrder(id: number): Order | null {
+    const r = this.db.prepare('SELECT o.*, u.name AS user_name FROM orders o JOIN users u ON u.id = o.user_id WHERE o.id = ?').get(id) as Row | undefined
+    if (!r) return null
+    const lines = this.db.prepare('SELECT * FROM order_lines WHERE order_id = ? ORDER BY id').all(id) as Row[]
+    const addonStmt = this.db.prepare('SELECT * FROM order_line_addons WHERE line_id = ? ORDER BY id')
+    return this.toOrder(r, lines.map((l) => ({
+      kind: l.kind, refId: l.ref_id, name: l.name, unitPrice: l.unit_price, qty: l.qty, lineTotal: l.line_total,
+      addons: (addonStmt.all(l.id) as Row[]).map((a) => ({ id: a.addon_id, name: a.name, price: a.price }))
+    })))
+  }
+
+  listOrders(f: { from: string; to: string; limit?: number }): Order[] {
+    const ids = this.db.prepare('SELECT id FROM orders WHERE business_date BETWEEN ? AND ? ORDER BY id DESC LIMIT ?')
+      .all(f.from, f.to, Math.min(f.limit ?? 500, 2000)) as Row[]
+    return ids.map((r) => this.getOrder(r.id)!)
+  }
+
+  cancelOrder(id: number, adminId: number, reason: string, now = new Date()): Order {
+    const admin = this.getUser(adminId)
+    if (!admin || admin.role !== 'admin' || !admin.active) throw new PosError('الإلغاء يحتاج صلاحية مدير')
+    if (typeof reason !== 'string' || reason.trim().length < 2) throw new PosError('اكتب سبب الإلغاء')
+    return this.tx(() => {
+      const o = this.getOrder(id)
+      if (!o) throw new PosError('الطلب غير موجود')
+      if (o.status === 'cancelled') throw new PosError('الطلب ملغي بالفعل')
+      this.db.prepare("UPDATE orders SET status = 'cancelled', cancelled_at = ?, cancelled_by = ?, cancel_reason = ? WHERE id = ?")
+        .run(localDateTime(now), adminId, reason.trim().slice(0, 200), id)
+      this.audit(adminId, 'order.cancel', { orderId: id, reason })
+      return this.getOrder(id)!
+    })
+  }
+}
