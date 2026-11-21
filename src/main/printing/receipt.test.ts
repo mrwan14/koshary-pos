@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { receiptHtml, zReportHtml } from './receipt'
+import { receiptHtml, zReportHtml, sampleOrder } from './receipt'
 import { DEFAULT_SETTINGS, type Order, type ZReport } from '../../shared/types'
 
 const order: Order = {
@@ -51,5 +51,13 @@ describe('zReportHtml', () => {
 describe('number direction', () => {
   it('forces LTR on the numbers column so -10 and dates do not flip in RTL', () => {
     expect(receiptHtml(order, DEFAULT_SETTINGS)).toMatch(/td\.n \{[^}]*direction: ltr/)
+  })
+})
+
+describe('sampleOrder', () => {
+  it('has totals that add up, so the preview never shows wrong maths', () => {
+    const o = sampleOrder()
+    expect(o.lines.reduce((a, l) => a + l.lineTotal, 0)).toBe(o.subtotal)
+    expect(o.received - o.total).toBe(o.change)
   })
 })

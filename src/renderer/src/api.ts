@@ -30,6 +30,7 @@ export const api = {
   closeShift: (countedCash: number) => call<{ report: ZReport } & PrintResult>('shift.close', { countedCash }),
   createOrder: (input: { clientRef: string; type: OrderType; lines: CartLine[]; received: number }) =>
     call<{ order: Order } & PrintResult>('order.create', input),
+  nextNumber: () => call<number>('order.nextNumber'),
   todayOrders: () => call<Order[]>('order.listToday'),
   reprint: (id: number) => call<boolean>('order.reprint', { id }),
   cancelOrder: (id: number, adminPin: string, reason: string) => call<Order>('order.cancel', { id, adminPin, reason }),
@@ -46,5 +47,6 @@ export const api = {
   backupOpenFolder: () => call<boolean>('backup.openFolder'),
   backupChooseDir: () => call<string | null>('backup.chooseDir'),
   backupRestore: () => call<boolean>('backup.restore'),
+  previewReceipt: (draft: Partial<Settings>) => call<string>('settings.previewReceipt', draft),
   testPrint: () => call<boolean>('printer.test')
 }

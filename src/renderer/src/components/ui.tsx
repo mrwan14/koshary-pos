@@ -53,7 +53,7 @@ export function Modal({ title, onClose, children, width = 'max-w-lg' }: { title:
 }
 
 // ---------- buttons ----------
-type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'ghost' | 'danger' | 'ok'; size?: 'md' | 'lg' | 'xl' }
+type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'ghost' | 'danger' | 'ok'; size?: 'md' | 'lg' | 'xl'; ref?: React.Ref<HTMLButtonElement> }
 export function Button({ variant = 'primary', size = 'md', className = '', ...p }: BtnProps) {
   const v = {
     primary: 'bg-brand text-white hover:bg-brand-dark disabled:bg-line disabled:text-muted',
@@ -80,4 +80,33 @@ export function Keypad({ onKey, showDot = false }: { onKey: (k: string) => void;
 
 export function Spinner({ label = 'جاري التحميل…' }: { label?: string }) {
   return <div className="flex items-center justify-center gap-3 text-muted text-xl p-10"><span className="w-6 h-6 border-4 border-line border-t-brand rounded-full animate-spin" />{label}</div>
+}
+
+// ---------- switch ----------
+export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+  return (
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}
+      className={`relative w-14 h-8 rounded-full transition shrink-0 disabled:opacity-40 ${checked ? 'bg-ok' : 'bg-line'}`}>
+      <span className={`absolute top-1 w-6 h-6 rounded-full bg-white shadow transition-all ${checked ? 'right-1' : 'right-7'}`} />
+    </button>
+  )
+}
+
+// ---------- icons (stroke, inherit color) ----------
+const I = (d: React.ReactNode) => ({ className = 'w-5 h-5' }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>{d}</svg>
+)
+export const Icon = {
+  trash: I(<><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></>),
+  x: I(<path d="M18 6 6 18M6 6l12 12" />),
+  check: I(<path d="m5 12 5 5L20 7" />),
+  undo: I(<><path d="M9 14 4 9l5-5" /><path d="M4 9h11a5 5 0 0 1 0 10h-3" /></>),
+  print: I(<><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" /><rect x="6" y="14" width="12" height="8" /></>),
+  warn: I(<><path d="M12 9v4M12 17h.01" /><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /></>),
+  menu: I(<><path d="M4 7h16M4 12h16M4 17h10" /></>),
+  users: I(<><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6" /></>),
+  store: I(<><path d="M3 9 5 3h14l2 6M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0zM5 13v8h14v-8" /></>),
+  db: I(<><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></>),
+  back: I(<path d="M9 18l6-6-6-6" />),
+  plus: I(<path d="M12 5v14M5 12h14" />)
 }

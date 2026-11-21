@@ -30,8 +30,25 @@ describe('cart', () => {
     expect(s.lines).toHaveLength(1)
     expect(s.lines[0].qty).toBe(2)
   })
+  it('tapping the same size again adds to the plain line instead of a new line', () => {
+    const s = addLine(addLine(empty, large), large)
+    expect(s.lines).toHaveLength(1)
+    expect(s.lines[0].qty).toBe(2)
+  })
+  it('a line that already has add-ons is not merged; a new plain line is created', () => {
+    let s = toggleAddon(addLine(empty, large), onions)
+    s = addLine(s, large)
+    expect(s.lines).toHaveLength(2)
+    expect(s.lines[1].addons).toEqual([])
+    expect(s.selected).toBe(s.lines[1].key)
+    // and the plain one merges again
+    s = addLine(s, large)
+    expect(s.lines).toHaveLength(2)
+    expect(s.lines[1].qty).toBe(2)
+  })
   it('qty is clamped to 1..99 and remove re-selects the last line', () => {
-    let s = addLine(addLine(empty, large), large)
+    const medium = { kind: 'koshary' as const, refId: 2, name: 'وسط', unitPrice: 3500 }
+    let s = addLine(addLine(empty, large), medium)
     const [a, b] = s.lines
     s = setQty(s, a.key, 0)
     expect(s.lines[0].qty).toBe(1)

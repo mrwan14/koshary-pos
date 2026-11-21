@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { lineTotal, computeTotals, changeDue, formatEGP, toPiasters, type CartLine } from './pricing'
+import { lineTotal, computeTotals, changeDue, formatEGP, toPiasters, suggestAmounts, type CartLine } from './pricing'
 
 const large = (qty: number, addons: { id: number; name: string; price: number }[] = []): CartLine => ({
   kind: 'koshary', refId: 3, name: 'كبير', unitPrice: 4000, addons, qty
@@ -66,4 +66,15 @@ describe('input amounts (regression: separators broke pay/price inputs)', () => 
   it('toPiasters tolerates thousands separators', () => {
     expect(toPiasters('1,250')).toBe(125000)
   })
+})
+
+describe('suggestAmounts (likely notes the customer hands over)', () => {
+  it('145 -> 150, 200, 500', () => { expect(suggestAmounts(14500)).toEqual([15000, 20000, 50000]) })
+  it('37 -> 40, 50, 100', () => { expect(suggestAmounts(3700)).toEqual([4000, 5000, 10000]) })
+  it('never suggests the exact total (that is the "exact" button)', () => { expect(suggestAmounts(15000)).toEqual([20000, 50000]) })
+  it('handles piasters and zero', () => {
+    expect(suggestAmounts(1250)).toEqual([2000, 5000, 10000])
+    expect(suggestAmounts(0)).toEqual([1000, 5000, 10000])
+  })
+  it('large totals still get sensible options', () => { expect(suggestAmounts(123400)).toEqual([124000, 125000, 130000]) })
 })

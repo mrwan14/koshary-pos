@@ -56,3 +56,18 @@ ${row('النقدية الفعلية', z.countedCash == null ? '-' : money(z.cou
 ${row('الفرق', z.difference == null ? '-' : money(z.difference), 'big')}</table>`
   return page(s, body)
 }
+
+/** A realistic sample order for test prints and the settings preview. */
+export function sampleOrder(): Order {
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return {
+    id: 0, dailyNo: 12, businessDate: '', createdAt: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`,
+    type: 'takeaway', subtotal: 14500, service: 0, tax: 0, total: 14500, received: 20000, change: 5500, status: 'paid',
+    userId: 0, userName: 'أحمد', shiftId: 0, cancelReason: null,
+    lines: [
+      { kind: 'koshary', refId: 0, name: 'كبير', unitPrice: 4500, qty: 2, lineTotal: 11000, addons: [{ id: 0, name: 'بصل مقرمش', price: 1000 }] },
+      { kind: 'koshary', refId: 0, name: 'وسط', unitPrice: 3500, qty: 1, lineTotal: 3500, addons: [] }
+    ]
+  }
+}

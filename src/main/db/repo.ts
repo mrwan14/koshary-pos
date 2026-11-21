@@ -110,9 +110,12 @@ export class Repo {
     const r = this.db.prepare('INSERT INTO users (name, pin_hash, role) VALUES (?, ?, ?)').run(u.name.trim(), hashPin(u.pin), u.role)
     return this.getUser(Number(r.lastInsertRowid))!
   }
-  updateUser(id: number, p: { name?: string; role?: Role; active?: boolean; pin?: string }): User {
+  updateUser(id: number, p: { name?: string; role?: Role; active?: boolean; pin?: string }, actorId?: number): User {
     const cur = this.getUser(id)
     if (!cur) throw new PosError('الموظف غير موجود')
+    if (actorId === id && (p.active === false || (p.role !== undefined && p.role !== cur.role))) {
+      throw new PosError('لا يمكنك إيقاف حسابك أو تغيير صلاحيتك بنفسك')
+    }
     const name = p.name ?? cur.name
     const role = p.role ?? cur.role
     const active = p.active ?? cur.active
@@ -226,6 +229,11 @@ export class Repo {
       }) : []
       return { kind: l.kind, refId: src.id, name: src.name, unitPrice: src.price, addons: lineAddons, qty: l.qty }
     })
+  }
+
+  nextDailyNo(now = new Date()): number {
+    const { n } = this.db.prepare('SELECT COALESCE(MAX(daily_no), 0) + 1 AS n FROM orders WHERE business_date = ?').get(localDate(now)) as { n: number }
+    return n
   }
 
   createOrder(input: CreateOrderInput, now = new Date()): Order {

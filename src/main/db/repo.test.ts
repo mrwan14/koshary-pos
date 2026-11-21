@@ -162,3 +162,20 @@ describe('cancel (AC6)', () => {
     expect(() => repo.updateUser(adminId(), { active: false })).toThrow(/آخر مدير/)
   })
 })
+
+describe('usability guards', () => {
+  it('nextDailyNo shows the number the next order will get', () => {
+    const uid = adminId()
+    repo.openShift(uid, 0)
+    expect(repo.nextDailyNo(at('2026-11-21T09:00:00'))).toBe(1)
+    repo.createOrder({ clientRef: 'n1', userId: uid, type: 'takeaway', lines: [largeOnions(1)], received: 100000 }, at('2026-11-21T10:00:00'))
+    expect(repo.nextDailyNo(at('2026-11-21T11:00:00'))).toBe(2)
+    expect(repo.nextDailyNo(at('2026-11-22T08:00:00'))).toBe(1)
+  })
+  it('an admin cannot switch off their own account', () => {
+    const me = adminId()
+    repo.createUser({ name: 'مدير 2', pin: '2222', role: 'admin' })
+    expect(() => repo.updateUser(me, { active: false }, me)).toThrow(/حسابك/)
+    expect(() => repo.updateUser(me, { role: 'cashier' }, me)).toThrow(/حسابك/)
+  })
+})

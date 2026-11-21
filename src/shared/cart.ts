@@ -7,10 +7,9 @@ let seq = 0
 const newKey = () => `l${Date.now().toString(36)}${(seq++).toString(36)}`
 
 export function addLine(s: CartState, p: Pick<CartLine, 'kind' | 'refId' | 'name' | 'unitPrice'>): CartState {
-  if (p.kind === 'item') {
-    const existing = s.lines.find((l) => l.kind === 'item' && l.refId === p.refId)
-    if (existing) return setQty({ ...s, selected: existing.key }, existing.key, existing.qty + 1)
-  }
+  // same item, or same koshary size with no add-ons yet -> bump quantity instead of a new line
+  const existing = s.lines.find((l) => l.kind === p.kind && l.refId === p.refId && l.addons.length === 0)
+  if (existing) return setQty({ ...s, selected: existing.key }, existing.key, existing.qty + 1)
   const line: KeyedLine = { ...p, addons: [], qty: 1, key: newKey() }
   return { lines: [...s.lines, line], selected: line.key }
 }

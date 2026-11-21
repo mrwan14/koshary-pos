@@ -34,6 +34,15 @@ export function computeTotals(lines: CartLine[], rates: Rates): Totals {
   return { subtotal, service, tax, total: subtotal + service + tax }
 }
 
+const NOTES = [10, 50, 100, 200, 500].map((n) => n * 100)
+
+/** Up to 3 amounts a customer is likely to hand over (next round notes above the total). */
+export function suggestAmounts(total: Piasters): Piasters[] {
+  const base = Math.max(total, 1)
+  const set = new Set(NOTES.map((n) => Math.ceil(base / n) * n).filter((v) => v > total))
+  return [...set].sort((a, b) => a - b).slice(0, 3)
+}
+
 /** Returns change in piasters, or null when the received amount does not cover the total. */
 export function changeDue(total: Piasters, received: Piasters): Piasters | null {
   return received >= total ? received - total : null

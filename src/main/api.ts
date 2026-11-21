@@ -4,7 +4,7 @@ import { basename } from 'node:path'
 import { Repo, PosError, localDate } from './db/repo'
 import { Lockout } from './lockout'
 import { printHtml, listPrinters } from './printing/printer'
-import { receiptHtml, zReportHtml } from './printing/receipt'
+import { receiptHtml, zReportHtml, sampleOrder } from './printing/receipt'
 import type { CreateOrderInput, Order, Settings, User } from '../shared/types'
 import { salesReport } from './db/reports'
 import { buildWorkbook } from './export'
@@ -82,6 +82,7 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
       const order = repo.createOrder({ ...input, userId: user.id })
       return { order, ...(await printOrder(order)) }
     }],
+    'order.nextNumber': ['user', () => repo.nextDailyNo()],
     'order.listToday': ['user', () => { const d = localDate(new Date()); return repo.listOrders({ from: d, to: d, limit: 300 }) }],
     'order.reprint': ['user', async ({ id }) => {
       const o = repo.getOrder(Number(id))
@@ -101,16 +102,23 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
     }],
 
     'printer.list': ['admin', () => listPrinters(getWindow())],
-    'printer.test': ['admin', async () => {
-      const s = repo.getSettings()
-      const sample: Order = {
-        id: 0, dailyNo: 0, businessDate: '', createdAt: new Date().toLocaleString('ar-EG'), type: 'takeaway',
-        subtotal: 4500, service: 0, tax: 0, total: 4500, received: 5000, change: 500, status: 'paid', userId: 0,
-        userName: 'تجربة طباعة', shiftId: 0, cancelReason: null,
-        lines: [{ kind: 'koshary', refId: 0, name: 'كبير', unitPrice: 3500, qty: 1, lineTotal: 4500, addons: [{ id: 0, name: 'بصل مقرمش', price: 1000 }] }]
+    'printer.test': ['admin', async () => { await print(receiptHtml(sampleOrder(), repo.getSettings())); return true }],
+    'settings.previewReceipt': ['admin', (draft: Partial<Settings>) => {
+      const cur = repo.getSettings()
+      const pick = <K extends keyof Settings>(k: K, ok: (v: any) => boolean) => (draft && ok((draft as any)[k]) ? (draft as any)[k] : cur[k])
+      const str = (v: any) => typeof v === 'string' && v.length <= 400_000
+      const pct = (v: any) => typeof v === 'number' && v >= 0 && v <= 100
+      const s: Settings = {
+        ...cur,
+        shopName: pick('shopName', str), address: pick('address', str), phone: pick('phone', str), footer: pick('footer', str), logo: pick('logo', str),
+        taxPct: pick('taxPct', pct), servicePct: pick('servicePct', pct), paperWidth: pick('paperWidth', (v) => v === 80 || v === 58)
       }
-      await print(receiptHtml(sample, s))
-      return true
+      const o = sampleOrder()
+      const service = Math.round((o.subtotal * s.servicePct) / 100)
+      const tax = Math.round(((o.subtotal + service) * s.taxPct) / 100)
+      const total = o.subtotal + service + tax
+      const received = Math.max(o.received, Math.ceil(total / 5000) * 5000)
+      return receiptHtml({ ...o, service, tax, total, received, change: received - total }, s)
     }],
     'admin.menu': ['admin', () => ({ sizes: repo.listSizes(true), addons: repo.listAddons(true), items: repo.listItems(true) })],
     'admin.menu.save': ['admin', ({ table, id, name, price, active }, { user }) => {
@@ -127,7 +135,7 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
     'admin.users': ['admin', () => repo.listUsers()],
     'admin.users.save': ['admin', ({ id, name, role, active, pin }, { user }) => {
       repo.audit(user.id, 'users.save', { id, name, role, active, pinChanged: !!pin })
-      if (id) return repo.updateUser(id, { name, role, active, pin: pin || undefined })
+      if (id) return repo.updateUser(id, { name, role, active, pin: pin || undefined }, user.id)
       return repo.createUser({ name, role, pin })
     }],
     'order.list': ['admin', (a) => repo.listOrders({ ...range(a), limit: 2000 })],
