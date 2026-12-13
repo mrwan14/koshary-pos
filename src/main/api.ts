@@ -4,8 +4,8 @@ import { basename } from 'node:path'
 import { Repo, PosError, localDate } from './db/repo'
 import { Lockout } from './lockout'
 import { printHtml, listPrinters } from './printing/printer'
-import { receiptHtml, zReportHtml, sampleOrder } from './printing/receipt'
-import type { CreateOrderInput, Order, Settings, User } from '../shared/types'
+import { receiptHtml, zReportHtml, sampleOrder, kitchenHtml } from './printing/receipt'
+import type { CreateOrderInput, Order, OrderType, Settings, User } from '../shared/types'
 import { salesReport } from './db/reports'
 import { buildWorkbook } from './export'
 import { backupNow, listBackups, needsDailyBackup, restoreInto, validateBackupFile } from './backup'
@@ -24,14 +24,24 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
   let session: User | null = null
   const lockout = new Lockout(5, 30_000)
 
-  const print = (html: string) => {
+  const print = (html: string, printer: 'receipt' | 'kitchen' = 'receipt') => {
     const s = repo.getSettings()
-    return printHtml(html, { printerName: s.printerName, paperWidth: s.paperWidth }, getWindow())
+    const printerName = printer === 'kitchen' ? (s.kitchenPrinterName || s.printerName) : s.printerName
+    return printHtml(html, { printerName, paperWidth: s.paperWidth }, getWindow())
   }
-  const tryPrint = async (html: string) => {
-    try { await print(html); return { printed: true as const } } catch (e) { return { printed: false as const, printError: (e as Error).message } }
+  const tryPrint = async (html: string, printer: 'receipt' | 'kitchen' = 'receipt') => {
+    try { await print(html, printer); return { ok: true as const } } catch (e) { return { ok: false as const, error: (e as Error).message } }
   }
-  const printOrder = (o: Order) => tryPrint(receiptHtml(o, repo.getSettings()))
+  /** Customer receipt first, then (if enabled) the kitchen ticket. Failures never undo the order. */
+  const printOrder = async (o: Order) => {
+    const s = repo.getSettings()
+    const receipt = await tryPrint(receiptHtml(o, s))
+    const kitchen = s.kitchenTicket ? await tryPrint(kitchenHtml(o, s), 'kitchen') : null
+    return {
+      printed: receipt.ok, printError: receipt.ok ? undefined : receipt.error,
+      kitchenPrinted: kitchen ? kitchen.ok : null, kitchenError: kitchen && !kitchen.ok ? kitchen.error : undefined
+    }
+  }
 
   const backupDir = () => repo.getSettings().backupDir || env.defaultBackupDir
   const runBackup = () => {
@@ -43,6 +53,7 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
   const dailyBackup = () => {
     try { if (needsDailyBackup(repo.getMeta('lastBackupDate'))) runBackup() } catch (e) { console.error('daily backup failed', e) }
   }
+  const orderType = (t: unknown): OrderType | null => (t === 'dine_in' || t === 'takeaway' || t === 'delivery' ? t : null)
   const range = (a: any) => {
     if (!isIsoDate(a?.from) || !isIsoDate(a?.to) || a.from > a.to) throw new PosError('اختر فترة صحيحة')
     return { from: a.from as string, to: a.to as string }
@@ -73,9 +84,33 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
 
     'shift.current': ['user', () => repo.currentShift()],
     'shift.open': ['user', ({ openingCash }, { user }) => repo.openShift(user.id, openingCash)],
-    'shift.close': ['user', async ({ countedCash }, { user }) => {
-      const z = repo.closeShift(user.id, countedCash)
-      return { report: z, ...(await tryPrint(zReportHtml(z, repo.getSettings()))) }
+    // blind close: the cashier never sees expected cash; nothing is printed (the admin reviews shifts)
+    'shift.close': ['user', ({ countedCash }, { user }) => { repo.closeShift(user.id, countedCash); return { closed: true } }],
+    'shift.list': ['admin', (a) => repo.listShifts({ ...range(a), userId: a?.userId ? Number(a.userId) : undefined })],
+    'shift.print': ['admin', async ({ id }) => {
+      const r = await tryPrint(zReportHtml(repo.shiftReport(Number(id)), repo.getSettings()))
+      if (!r.ok) throw new PosError(r.error)
+      return true
+    }],
+
+    'expense.categories': ['user', () => repo.listExpenseCategories()],
+    'expense.add': ['user', (a, { user }) => repo.addExpense({ categoryId: Number(a?.categoryId), amount: a?.amount, note: a?.note, fromDrawer: !!a?.fromDrawer }, user)],
+    'expense.shift': ['user', () => { const sh = repo.currentShift(); return sh ? repo.listShiftExpenses(sh.id) : [] }],
+    'expense.list': ['admin', (a) => repo.listExpenses(range(a))],
+    'expense.delete': ['admin', ({ id }, { user }) => { repo.deleteExpense(Number(id), user); return true }],
+    'admin.expenseCategories': ['admin', () => repo.listExpenseCategories(true)],
+    'admin.expenseCategory.save': ['admin', ({ id, name, active }, { user }) => {
+      repo.audit(user.id, 'expenseCategory.save', { id, name, active })
+      return id ? repo.updateExpenseCategory(Number(id), { name, active }) : repo.createExpenseCategory(String(name ?? ''))
+    }],
+
+    'stock.items': ['user', () => repo.listStockItems()],
+    'stock.move': ['user', (a, { user }) => repo.addStockMove({ itemId: Number(a?.itemId), kind: a?.kind, qty: Number(a?.qty), cost: a?.cost ? Number(a.cost) : undefined, note: a?.note }, user)],
+    'stock.moves': ['user', (a) => repo.listStockMoves({ itemId: a?.itemId ? Number(a.itemId) : undefined, limit: 100 })],
+    'admin.stock.items': ['admin', () => repo.listStockItems(true)],
+    'admin.stock.save': ['admin', ({ id, name, unit, minQty, active }, { user }) => {
+      repo.audit(user.id, 'stockItem.save', { id, name, unit, minQty, active })
+      return id ? repo.updateStockItem(Number(id), { name, unit, minQty, active }) : repo.createStockItem({ name, unit, minQty }, user)
     }],
 
     'order.create': ['user', async (input: Omit<CreateOrderInput, 'userId'>, { user }) => {
@@ -84,12 +119,14 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
     }],
     'order.nextNumber': ['user', () => repo.nextDailyNo()],
     'order.listToday': ['user', () => { const d = localDate(new Date()); return repo.listOrders({ from: d, to: d, limit: 300 }) }],
-    'order.reprint': ['user', async ({ id }) => {
+    'order.reprint': ['user', async ({ id, what }) => {
       const o = repo.getOrder(Number(id))
       if (!o) throw new PosError('الطلب غير موجود')
-      repo.audit(session?.id ?? null, 'order.reprint', { orderId: o.id })
-      const r = await printOrder(o)
-      if (!r.printed) throw new PosError(r.printError)
+      const kind = what === 'kitchen' ? 'kitchen' : 'receipt'
+      repo.audit(session?.id ?? null, 'order.reprint', { orderId: o.id, what: kind })
+      const s = repo.getSettings()
+      const r = await tryPrint(kind === 'kitchen' ? kitchenHtml(o, s) : receiptHtml(o, s), kind)
+      if (!r.ok) throw new PosError(r.error)
       return true
     }],
     'order.cancel': ['user', ({ id, adminPin, reason }) => {
@@ -139,14 +176,16 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
       return repo.createUser({ name, role, pin })
     }],
     'order.list': ['admin', (a) => repo.listOrders({ ...range(a), limit: 2000 })],
-    'report.sales': ['admin', (a) => salesReport(repo.db, range(a))],
+    'report.sales': ['admin', (a) => salesReport(repo.db, range(a), { type: orderType(a?.type) })],
     'report.export': ['admin', async (a) => {
       const r = range(a)
+      const type = orderType(a?.type)
       const res = await dialog.showSaveDialog(getWindow(), {
         title: 'حفظ التقرير', defaultPath: `koshary-report-${r.from}_${r.to}.xlsx`, filters: [{ name: 'Excel', extensions: ['xlsx'] }]
       })
       if (res.canceled || !res.filePath) return null
-      writeFileSync(res.filePath, await buildWorkbook(salesReport(repo.db, r), repo.listOrders({ ...r, limit: 100000 })))
+      const orders = repo.listOrders({ ...r, limit: 100000 }).filter((o) => !type || o.type === type)
+      writeFileSync(res.filePath, await buildWorkbook(salesReport(repo.db, r, { type }), orders, { expenses: repo.listExpenses(r), shifts: repo.listShifts(r), type }))
       shell.showItemInFolder(res.filePath)
       return res.filePath
     }],

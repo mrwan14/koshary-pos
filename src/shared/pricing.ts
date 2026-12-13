@@ -14,7 +14,9 @@ export interface CartLine {
 }
 
 export interface Rates { taxPct: number; servicePct: number }
-export interface Totals { subtotal: Piasters; service: Piasters; tax: Piasters; total: Piasters }
+export interface Totals { subtotal: Piasters; service: Piasters; tax: Piasters; deliveryFee: Piasters; total: Piasters }
+export type OrderKind = 'dine_in' | 'takeaway' | 'delivery'
+export interface PricingOptions { type: OrderKind; deliveryFee: Piasters }
 
 export const MAX_QTY = 99
 export const MAX_RECEIVED: Piasters = 100_000 * 100
@@ -27,11 +29,16 @@ export function lineTotal(line: CartLine): Piasters {
   return lineUnit(line) * line.qty
 }
 
-export function computeTotals(lines: CartLine[], rates: Rates): Totals {
+/**
+ * Service applies to dine-in only; tax applies to items (+service); the delivery fee is added
+ * last, untaxed, and only when there is something to deliver.
+ */
+export function computeTotals(lines: CartLine[], rates: Rates, opts: PricingOptions = { type: 'dine_in', deliveryFee: 0 }): Totals {
   const subtotal = lines.reduce((s, l) => s + lineTotal(l), 0)
-  const service = Math.round((subtotal * rates.servicePct) / 100)
+  const service = opts.type === 'dine_in' ? Math.round((subtotal * rates.servicePct) / 100) : 0
   const tax = Math.round(((subtotal + service) * rates.taxPct) / 100)
-  return { subtotal, service, tax, total: subtotal + service + tax }
+  const deliveryFee = opts.type === 'delivery' && subtotal > 0 ? opts.deliveryFee : 0
+  return { subtotal, service, tax, deliveryFee, total: subtotal + service + tax + deliveryFee }
 }
 
 const NOTES = [10, 50, 100, 200, 500].map((n) => n * 100)

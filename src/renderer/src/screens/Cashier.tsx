@@ -7,8 +7,9 @@ import { Button, Icon, Spinner } from '../components/ui'
 import PayDialog from './PayDialog'
 import OrdersDialog from './OrdersDialog'
 import CloseShiftDialog from './CloseShiftDialog'
-import SettingsPage from './SettingsPage'
-import ReportsDialog from './ReportsDialog'
+import AdminPage from './AdminPage'
+import ExpenseDialog from './ExpenseDialog'
+import StockDialog from './StockDialog'
 
 const EMPTY: CartState = { lines: [], selected: null }
 const lineTitle = (l: KeyedLine) => (l.kind === 'koshary' ? `كشري ${l.name}` : l.name)
@@ -20,7 +21,8 @@ export default function Cashier({ user, shift, onShiftClosed, onLogout }: { user
   const [cart, setCart] = useState<CartState>(EMPTY)
   const [type, setType] = useState<OrderType>('takeaway')
   const [nextNo, setNextNo] = useState<number | null>(null)
-  const [dialog, setDialog] = useState<null | 'pay' | 'orders' | 'close' | 'settings' | 'reports'>(null)
+  const [dialog, setDialog] = useState<null | 'pay' | 'orders' | 'close' | 'admin' | 'expense' | 'stock'>(null)
+  const [lowStock, setLowStock] = useState(0)
   const [undo, setUndo] = useState<{ text: string; state: CartState } | null>(null)
   const undoTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const isAdmin = user.role === 'admin'
@@ -31,9 +33,10 @@ export default function Cashier({ user, shift, onShiftClosed, onLogout }: { user
     catch (e) { setLoadError((e as Error).message) }
   }, [])
   const refreshNext = useCallback(() => { api.nextNumber().then(setNextNo).catch(() => {}) }, [])
-  useEffect(() => { load(); refreshNext() }, [load, refreshNext])
+  const refreshStock = useCallback(() => { api.stockItems().then((l) => setLowStock(l.filter((i) => i.low).length)).catch(() => {}) }, [])
+  useEffect(() => { load(); refreshNext(); refreshStock() }, [load, refreshNext, refreshStock])
 
-  const totals = useMemo(() => computeTotals(cart.lines, { taxPct: settings?.taxPct ?? 0, servicePct: settings?.servicePct ?? 0 }), [cart.lines, settings])
+  const totals = useMemo(() => computeTotals(cart.lines, { taxPct: settings?.taxPct ?? 0, servicePct: settings?.servicePct ?? 0 }, { type, deliveryFee: settings?.deliveryFee ?? 0 }), [cart.lines, settings, type])
   const selected = cart.lines.find((l) => l.key === cart.selected)
   const itemCount = cart.lines.reduce((a, l) => a + l.qty, 0)
 
@@ -76,7 +79,7 @@ export default function Cashier({ user, shift, onShiftClosed, onLogout }: { user
     setNextNo(o.dailyNo + 1)
   }
 
-  if (dialog === 'settings') return <SettingsPage user={user} onClose={() => { setDialog(null); load() }} />
+  if (dialog === 'admin') return <AdminPage user={user} onClose={() => { setDialog(null); load(); refreshNext(); refreshStock() }} />
 
   return (
     <div className="h-full flex flex-col">
@@ -88,9 +91,12 @@ export default function Cashier({ user, shift, onShiftClosed, onLogout }: { user
           </span>
         )}
         <span className="text-muted mr-auto">الكاشير: <b className="text-ink">{user.name}</b><span className="hidden xl:inline"> · وردية من {shift.openedAt.slice(11, 16)}</span></span>
-        <Button variant="ghost" onClick={() => setDialog('orders')}>{isAdmin ? 'الطلبات' : 'طلبات اليوم'}</Button>
-        {isAdmin && <Button variant="ghost" onClick={() => setDialog('reports')}>التقارير</Button>}
-        {isAdmin && <Button variant="ghost" onClick={() => setDialog('settings')}>الإعدادات</Button>}
+        <Button variant="ghost" onClick={() => setDialog('orders')}>طلبات اليوم</Button>
+        <Button variant="ghost" onClick={() => setDialog('expense')}>مصروف</Button>
+        <Button variant="ghost" onClick={() => setDialog('stock')} className="relative">المخزن
+          {lowStock > 0 && <span className="absolute -top-2 -left-2 min-w-6 h-6 px-1 rounded-full bg-danger text-white text-sm grid place-items-center tabular" aria-label={`${lowStock} أصناف ناقصة`}>{lowStock}</span>}
+        </Button>
+        {isAdmin && <Button onClick={() => setDialog('admin')}>لوحة المدير</Button>}
         <Button variant="ghost" onClick={() => setDialog('close')}>إغلاق الوردية</Button>
         <Button variant="ghost" onClick={onLogout}>خروج</Button>
       </header>
@@ -168,8 +174,8 @@ export default function Cashier({ user, shift, onShiftClosed, onLogout }: { user
 
         {/* ---------------- cart ---------------- */}
         <aside className="w-[420px] shrink-0 bg-surface border-r border-line flex flex-col" aria-label="الطلب الحالي">
-          <div className="p-3 border-b border-line grid grid-cols-2 gap-2" role="radiogroup" aria-label="نوع الطلب">
-            {([['takeaway', 'تيك أواي'], ['dine_in', 'صالة']] as const).map(([v, label]) => (
+          <div className="p-3 border-b border-line grid grid-cols-3 gap-2" role="radiogroup" aria-label="نوع الطلب">
+            {([['takeaway', 'تيك أواي'], ['dine_in', 'صالة'], ['delivery', 'توصيل']] as const).map(([v, label]) => (
               <button key={v} role="radio" aria-checked={type === v} onClick={() => setType(v)}
                 className={`py-2.5 rounded-xl text-xl font-bold border-2 ${type === v ? 'bg-ink text-white border-ink' : 'border-line'}`}>{label}</button>
             ))}
@@ -225,11 +231,12 @@ export default function Cashier({ user, shift, onShiftClosed, onLogout }: { user
           )}
 
           <div className="border-t border-line p-3 flex flex-col gap-2">
-            {(totals.service > 0 || totals.tax > 0) && (
+            {(totals.service > 0 || totals.tax > 0 || totals.deliveryFee > 0) && (
               <div className="text-muted flex flex-col gap-0.5">
                 <div className="flex justify-between"><span>المجموع</span><span className="tabular">{formatAmount(totals.subtotal)}</span></div>
                 {totals.service > 0 && <div className="flex justify-between"><span>خدمة {settings?.servicePct}%</span><span className="tabular">{formatAmount(totals.service)}</span></div>}
                 {totals.tax > 0 && <div className="flex justify-between"><span>ضريبة {settings?.taxPct}%</span><span className="tabular">{formatAmount(totals.tax)}</span></div>}
+                {totals.deliveryFee > 0 && <div className="flex justify-between"><span>خدمة التوصيل</span><span className="tabular">{formatAmount(totals.deliveryFee)}</span></div>}
               </div>
             )}
             <div className="flex justify-between items-baseline">
@@ -245,9 +252,10 @@ export default function Cashier({ user, shift, onShiftClosed, onLogout }: { user
       </div>
 
       {dialog === 'pay' && <PayDialog cart={cart.lines} type={type} total={totals.total} onPaid={onPaid} onClose={() => setDialog(null)} />}
-      {dialog === 'orders' && <OrdersDialog isAdmin={isAdmin} onClose={() => { setDialog(null); refreshNext() }} />}
+      {dialog === 'orders' && <OrdersDialog isAdmin={false} onClose={() => { setDialog(null); refreshNext() }} />}
       {dialog === 'close' && <CloseShiftDialog onClose={() => setDialog(null)} onClosed={onShiftClosed} />}
-      {dialog === 'reports' && <ReportsDialog onClose={() => setDialog(null)} />}
+      {dialog === 'expense' && <ExpenseDialog isAdmin={isAdmin} onClose={() => setDialog(null)} />}
+      {dialog === 'stock' && <StockDialog onClose={() => { setDialog(null); refreshStock() }} />}
     </div>
   )
 }

@@ -1,7 +1,8 @@
 import type { CartLine, Piasters } from './pricing'
 
 export type Role = 'admin' | 'cashier'
-export type OrderType = 'dine_in' | 'takeaway'
+export type OrderType = 'dine_in' | 'takeaway' | 'delivery'
+export const ORDER_TYPE_LABEL: Record<OrderType, string> = { dine_in: 'صالة', takeaway: 'تيك أواي', delivery: 'توصيل' }
 
 export interface User { id: number; name: string; role: Role; active: boolean; mustChangePin: boolean }
 export interface MenuEntry { id: number; name: string; price: Piasters; sort: number; active: boolean }
@@ -16,6 +17,18 @@ export interface ZReport {
   openingCash: Piasters; ordersCount: number; revenue: Piasters
   cancelledCount: number; cancelledTotal: Piasters
   expectedCash: Piasters; countedCash: Piasters | null; difference: Piasters | null
+  drawerExpenses: Piasters; userId: number; closedBy: string | null
+}
+
+export interface ExpenseCategory { id: number; name: string; sort: number; active: boolean }
+export interface Expense {
+  id: number; businessDate: string; createdAt: string; categoryId: number; categoryName: string; amount: Piasters
+  note: string | null; userId: number; userName: string; shiftId: number | null; fromDrawer: boolean; stockMoveId: number | null
+}
+export interface StockItem { id: number; name: string; unit: string; minQty: number; sort: number; active: boolean; qty: number; low: boolean }
+export interface StockMove {
+  id: number; itemId: number; itemName: string; unit: string; kind: 'in' | 'out'; qty: number; cost: Piasters | null
+  note: string | null; userId: number; userName: string; createdAt: string; expenseId: number | null
 }
 
 export interface OrderLine {
@@ -28,27 +41,35 @@ export interface Order {
   subtotal: Piasters; service: Piasters; tax: Piasters; total: Piasters; received: Piasters; change: Piasters
   status: 'paid' | 'cancelled'; userId: number; userName: string; shiftId: number
   cancelReason: string | null; lines: OrderLine[]
+  deliveryFee: Piasters; customerName: string | null; customerPhone: string | null; customerAddress: string | null; note: string | null
 }
 
+export interface CustomerInput { name?: string; phone?: string; address?: string }
 export interface CreateOrderInput {
   clientRef: string; userId: number; type: OrderType; lines: CartLine[]; received: Piasters
+  customer?: CustomerInput; note?: string
 }
 
 export interface Settings {
   shopName: string; address: string; phone: string; footer: string
   taxPct: number; servicePct: number
   printerName: string; paperWidth: 80 | 58; logo: string; backupDir: string
+  deliveryFee: Piasters; kitchenTicket: boolean; kitchenPrinterName: string
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   shopName: 'كشري', address: '', phone: '', footer: 'شكراً لزيارتكم',
-  taxPct: 0, servicePct: 0, printerName: '', paperWidth: 80, logo: '', backupDir: ''
+  taxPct: 0, servicePct: 0, printerName: '', paperWidth: 80, logo: '', backupDir: '',
+  deliveryFee: 0, kitchenTicket: true, kitchenPrinterName: ''
 }
 
 export interface SalesRow { name: string; qty: number; revenue: Piasters }
 export interface SalesReport {
   range: { from: string; to: string }
-  summary: { revenue: Piasters; orders: number; avgOrder: Piasters; cancelledCount: number; cancelledTotal: Piasters; dishes: number }
+  summary: { revenue: Piasters; orders: number; avgOrder: Piasters; cancelledCount: number; cancelledTotal: Piasters; dishes: number; deliveryFees: Piasters }
+  expenses: { total: Piasters; byCategory: { name: string; amount: Piasters }[] }
+  /** sales - expenses; null when filtered to one order type */
+  net: Piasters | null
   byDay: { date: string; orders: number; revenue: Piasters }[]
   byHour: { hour: number; orders: number; revenue: Piasters }[]
   byType: { type: OrderType; orders: number; revenue: Piasters }[]

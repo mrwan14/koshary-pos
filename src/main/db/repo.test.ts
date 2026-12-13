@@ -139,7 +139,7 @@ describe('orders', () => {
     repo.setSettings({ taxPct: 14, servicePct: 12 })
     const line: CartLine = { kind: 'item', refId: 0, name: 'x', unitPrice: 4000, addons: [], qty: 1 }
     const item = repo.createItem({ name: 'بيبسي', price: 4000 })
-    const o = repo.createOrder({ clientRef: 'r', userId: adminId(), type: 'takeaway', lines: [{ ...line, refId: item.id }], received: 100000 }, at('2026-11-21T12:00:00'))
+    const o = repo.createOrder({ clientRef: 'r', userId: adminId(), type: 'dine_in', lines: [{ ...line, refId: item.id }], received: 100000 }, at('2026-11-21T12:00:00'))
     expect([o.subtotal, o.service, o.tax, o.total]).toEqual([4000, 480, 627, 5107])
   })
 })
@@ -177,5 +177,43 @@ describe('usability guards', () => {
     repo.createUser({ name: 'مدير 2', pin: '2222', role: 'admin' })
     expect(() => repo.updateUser(me, { active: false }, me)).toThrow(/حسابك/)
     expect(() => repo.updateUser(me, { role: 'cashier' }, me)).toThrow(/حسابك/)
+  })
+})
+
+describe('delivery and kitchen note (v0.4)', () => {
+  beforeEach(() => { repo.openShift(adminId(), 0) })
+  const base = () => ({ userId: adminId(), lines: [largeOnions(1)], received: 100000 })
+
+  it('AC2: delivery needs a phone and an address', () => {
+    expect(() => repo.createOrder({ ...base(), clientRef: 'd1', type: 'delivery' }, at('2026-11-21T12:00:00'))).toThrow(/التليفون/)
+    expect(() => repo.createOrder({ ...base(), clientRef: 'd2', type: 'delivery', customer: { phone: '01001234567', address: '' } }, at('2026-11-21T12:00:00'))).toThrow(/العنوان/)
+    expect(() => repo.createOrder({ ...base(), clientRef: 'd3', type: 'delivery', customer: { phone: 'abc', address: 'شارع 9' } }, at('2026-11-21T12:00:00'))).toThrow(/التليفون/)
+  })
+
+  it('delivery saves customer details and the fee from settings (untaxed, no service)', () => {
+    repo.setSettings({ deliveryFee: 1500, taxPct: 14, servicePct: 12 })
+    const o = repo.createOrder({ ...base(), clientRef: 'd4', type: 'delivery', customer: { name: ' محمد ', phone: '0100 123 4567', address: 'شارع 9، المعادي' } }, at('2026-11-21T12:00:00'))
+    const unit = o.lines[0].lineTotal
+    expect(o.type).toBe('delivery')
+    expect(o.deliveryFee).toBe(1500)
+    expect(o.service).toBe(0)
+    expect(o.total).toBe(unit + Math.round(unit * 0.14) + 1500)
+    expect([o.customerName, o.customerPhone, o.customerAddress]).toEqual(['محمد', '0100 123 4567', 'شارع 9، المعادي'])
+  })
+
+  it('customer details are dropped for non-delivery orders', () => {
+    const o = repo.createOrder({ ...base(), clientRef: 'd5', type: 'takeaway', customer: { phone: '0100', address: 'x' } }, at('2026-11-21T12:00:00'))
+    expect([o.customerPhone, o.customerAddress, o.deliveryFee]).toEqual([null, null, 0])
+  })
+
+  it('kitchen note is trimmed, optional, and limited to 120 characters', () => {
+    expect(repo.createOrder({ ...base(), clientRef: 'n1', type: 'takeaway', note: '  بدون شطة  ' }, at('2026-11-21T12:00:00')).note).toBe('بدون شطة')
+    expect(repo.createOrder({ ...base(), clientRef: 'n2', type: 'takeaway' }, at('2026-11-21T12:00:00')).note).toBeNull()
+    expect(() => repo.createOrder({ ...base(), clientRef: 'n3', type: 'takeaway', note: 'x'.repeat(121) }, at('2026-11-21T12:00:00'))).toThrow(PosError)
+  })
+
+  it('rejects a negative or non-integer delivery fee setting', () => {
+    expect(() => repo.setSettings({ deliveryFee: -1 })).toThrow(PosError)
+    expect(() => repo.setSettings({ deliveryFee: 1.5 })).toThrow(PosError)
   })
 })

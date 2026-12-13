@@ -34,14 +34,14 @@ describe('salesReport', () => {
     sell('2026-11-23T10:00:00', [koshary('وسط', 1)])                            // outside range
 
     const r = salesReport(repo.db, { from: '2026-11-20', to: '2026-11-21' })
-    expect(r.summary).toEqual({ revenue: 14500, orders: 2, avgOrder: 7250, cancelledCount: 1, cancelledTotal: 4500, dishes: 3 })
+    expect(r.summary).toEqual({ revenue: 14500, orders: 2, avgOrder: 7250, cancelledCount: 1, cancelledTotal: 4500, dishes: 3, deliveryFees: 0 })
     expect(r.byDay).toEqual([
       { date: '2026-11-20', orders: 1, revenue: 11000 },
       { date: '2026-11-21', orders: 1, revenue: 3500 }
     ])
     expect(r.byHour.find((h) => h.hour === 13)).toEqual({ hour: 13, orders: 2, revenue: 14500 })
     expect(r.byHour).toHaveLength(24)
-    expect(r.byType).toEqual([{ type: 'dine_in', orders: 1, revenue: 3500 }, { type: 'takeaway', orders: 1, revenue: 11000 }])
+    expect(r.byType).toEqual([{ type: 'dine_in', orders: 1, revenue: 3500 }, { type: 'takeaway', orders: 1, revenue: 11000 }, { type: 'delivery', orders: 0, revenue: 0 }])
   })
 
   it('breaks down sizes, add-ons (counted per dish), items and cashiers', () => {
@@ -63,7 +63,7 @@ describe('salesReport', () => {
 
   it('empty range returns zeros, not NaN', () => {
     const r = salesReport(repo.db, { from: '2026-01-01', to: '2026-01-01' })
-    expect(r.summary).toEqual({ revenue: 0, orders: 0, avgOrder: 0, cancelledCount: 0, cancelledTotal: 0, dishes: 0 })
+    expect(r.summary).toEqual({ revenue: 0, orders: 0, avgOrder: 0, cancelledCount: 0, cancelledTotal: 0, dishes: 0, deliveryFees: 0 })
     expect(r.byDay).toEqual([])
   })
 
@@ -83,5 +83,45 @@ describe('presetRange', () => {
   })
   it('week on a Saturday starts that day', () => {
     expect(presetRange('week', at('2026-11-21T10:00:00')).from).toBe('2026-11-21')
+  })
+})
+
+describe('order-type filter, expenses and net (v0.4)', () => {
+  function seedTypes() {
+    repo.setSettings({ deliveryFee: 1000 })
+    sell('2026-11-21T12:00:00', [koshary('كبير', 1)], 'dine_in')                     // 45
+    sell('2026-11-21T12:10:00', [koshary('وسط', 2)], 'takeaway')                      // 70
+    repo.createOrder({ clientRef: 'dlv' + ++ref, userId: uid, type: 'delivery', received: 1_000_000, lines: [koshary('عائلي', 1)],
+      customer: { phone: '01001234567', address: 'شارع 9' } }, at('2026-11-21T13:00:00'))   // 90 + 10 fee
+    const cat = repo.listExpenseCategories().find((c) => c.name === 'خامات')!.id
+    const admin = repo.getUser(uid)!
+    repo.addExpense({ categoryId: cat, amount: 3000 }, admin, at('2026-11-21T09:00:00'))
+    repo.addExpense({ categoryId: repo.listExpenseCategories().find((c) => c.name === 'إيجار')!.id, amount: 2000 }, admin, at('2026-11-21T09:00:00'))
+  }
+  const day = { from: '2026-11-21', to: '2026-11-21' }
+
+  it('AC6: filtering by type narrows revenue, counts and breakdowns', () => {
+    seedTypes()
+    const d = salesReport(repo.db, day, { type: 'delivery' })
+    expect([d.summary.revenue, d.summary.orders, d.summary.dishes]).toEqual([10000, 1, 1])
+    expect(d.sizes).toEqual([{ name: 'عائلي', qty: 1, revenue: 9000 }])
+    expect(d.summary.deliveryFees).toBe(1000)
+  })
+  it('always shows all three order types, even with a filter or no sales', () => {
+    seedTypes()
+    const d = salesReport(repo.db, day, { type: 'takeaway' })
+    expect(d.byType.map((t) => [t.type, t.orders, t.revenue])).toEqual([['dine_in', 1, 4500], ['takeaway', 1, 7000], ['delivery', 1, 10000]])
+    expect(salesReport(repo.db, { from: '2026-01-01', to: '2026-01-01' }).byType.map((t) => t.orders)).toEqual([0, 0, 0])
+  })
+  it('expenses by category and net = sales - expenses (only for all types)', () => {
+    seedTypes()
+    const all = salesReport(repo.db, day)
+    expect(all.expenses.total).toBe(5000)
+    expect(all.expenses.byCategory).toEqual([{ name: 'خامات', amount: 3000 }, { name: 'إيجار', amount: 2000 }])
+    expect(all.net).toBe(21500 - 5000)
+    expect(salesReport(repo.db, day, { type: 'dine_in' }).net).toBeNull()
+  })
+  it('rejects an unknown type', () => {
+    expect(() => salesReport(repo.db, day, { type: 'drive' as any })).toThrow()
   })
 })

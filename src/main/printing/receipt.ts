@@ -1,5 +1,5 @@
 import { formatAmount } from '../../shared/pricing'
-import type { Order, Settings, ZReport } from '../../shared/types'
+import { ORDER_TYPE_LABEL, type Order, type Settings, type ZReport } from '../../shared/types'
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 const money = (p: number) => esc(formatAmount(p))
@@ -36,11 +36,12 @@ export function receiptHtml(o: Order, s: Settings): string {
     return `<tr><td>${l.qty} × ${title}${l.qty > 1 ? ` <span class="add">(${money(unit)})</span>` : ''}</td><td class="n">${money(l.lineTotal)}</td></tr>${addons}`
   }).join('')
   const body = `<hr><div class="c">طلب رقم</div><div class="no">#${o.dailyNo}</div>
-<div class="c">${o.type === 'dine_in' ? 'صالة' : 'تيك أواي'}${o.status === 'cancelled' ? ' — ملغي' : ''}</div>
-<table>${row('التاريخ', esc(o.createdAt))}${row('الكاشير', esc(o.userName))}</table><hr>
-<table>${lines}</table><hr><table>
-${o.service || o.tax ? row('المجموع', money(o.subtotal)) : ''}
-${o.service ? row('خدمة', money(o.service)) : ''}${o.tax ? row('ضريبة', money(o.tax)) : ''}
+<div class="c">${ORDER_TYPE_LABEL[o.type] ?? ''}${o.status === 'cancelled' ? ' — ملغي' : ''}</div>
+<table>${row('التاريخ', esc(o.createdAt))}${row('الكاشير', esc(o.userName))}</table>
+${o.type === 'delivery' ? `<hr><table>${o.customerName ? row('العميل', esc(o.customerName)) : ''}${row('التليفون', esc(o.customerPhone))}</table><div>العنوان: ${esc(o.customerAddress)}</div>` : ''}
+<hr><table>${lines}</table>${o.note ? `<div class="add">ملاحظة: ${esc(o.note)}</div>` : ''}<hr><table>
+${o.service || o.tax || o.deliveryFee ? row('المجموع', money(o.subtotal)) : ''}
+${o.service ? row('خدمة', money(o.service)) : ''}${o.tax ? row('ضريبة', money(o.tax)) : ''}${o.deliveryFee ? row('خدمة التوصيل', money(o.deliveryFee)) : ''}
 ${row('الإجمالي', `${money(o.total)} ج.م`, 'big')}${row('المدفوع', money(o.received))}${row('الباقي', money(o.change))}
 </table>${s.footer ? `<div class="foot">${esc(s.footer)}</div>` : ''}`
   return page(s, body)
@@ -50,7 +51,7 @@ export function zReportHtml(z: ZReport, s: Settings): string {
   const body = `<hr><div class="no" style="font-size:1.6em">تقرير إغلاق وردية</div>
 <table>${row('الوردية', `#${z.shiftId}`)}${row('فتحها', esc(z.openedBy))}${row('من', esc(z.openedAt))}${row('إلى', esc(z.closedAt ?? '-'))}</table><hr>
 <table>${row('عدد الطلبات', String(z.ordersCount))}${row('المبيعات', money(z.revenue))}
-${row('طلبات ملغاة', `${z.cancelledCount} (${money(z.cancelledTotal)})`)}</table><hr>
+${row('طلبات ملغاة', `${z.cancelledCount} (${money(z.cancelledTotal)})`)}${z.drawerExpenses ? row('مصروفات من الدرج', money(z.drawerExpenses)) : ''}</table><hr>
 <table>${row('نقدية البداية', money(z.openingCash))}${row('النقدية المتوقعة', money(z.expectedCash), 'big')}
 ${row('النقدية الفعلية', z.countedCash == null ? '-' : money(z.countedCash))}
 ${row('الفرق', z.difference == null ? '-' : money(z.difference), 'big')}</table>`
@@ -65,9 +66,39 @@ export function sampleOrder(): Order {
     id: 0, dailyNo: 12, businessDate: '', createdAt: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`,
     type: 'takeaway', subtotal: 14500, service: 0, tax: 0, total: 14500, received: 20000, change: 5500, status: 'paid',
     userId: 0, userName: 'أحمد', shiftId: 0, cancelReason: null,
+    deliveryFee: 0, customerName: null, customerPhone: null, customerAddress: null, note: null,
     lines: [
       { kind: 'koshary', refId: 0, name: 'كبير', unitPrice: 4500, qty: 2, lineTotal: 11000, addons: [{ id: 0, name: 'بصل مقرمش', price: 1000 }] },
       { kind: 'koshary', refId: 0, name: 'وسط', unitPrice: 3500, qty: 1, lineTotal: 3500, addons: [] }
     ]
   }
+}
+
+/** Kitchen ticket: what to cook, nothing about money or the customer. */
+export function kitchenHtml(o: Order, s: Settings): string {
+  const w = s.paperWidth === 58 ? 58 : 80
+  const items = o.lines.map((l) => {
+    const title = l.kind === 'koshary' ? `كشري ${esc(l.name)}` : esc(l.name)
+    const adds = l.addons.map((a) => `<div class="add">+ ${esc(a.name)}</div>`).join('')
+    return `<div class="item"><div>${l.qty} × ${title}</div>${adds}</div>`
+  }).join('')
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<style>
+  @page { margin: 0; size: ${w}mm auto; }
+  * { box-sizing: border-box; }
+  body { margin: 0; width: ${w}mm; padding: 2mm 3mm 6mm; font-family: Tahoma, 'Segoe UI', Arial, sans-serif; color: #000; font-weight: 700; font-size: ${w === 58 ? 14 : 17}px; }
+  .head { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid #000; padding-bottom: 1mm; }
+  .no { font-size: 2.2em; font-weight: 900; }
+  .type { font-size: 1.3em; font-weight: 900; border: 2px solid #000; padding: 0 2mm; }
+  .time { font-size: .85em; margin: 1mm 0 2mm; }
+  .item { padding: 1.2mm 0; border-bottom: 1px dashed #000; font-size: 1.15em; }
+  .add { font-size: .85em; padding-right: 4mm; }
+  .note { margin-top: 2mm; border: 2px solid #000; padding: 1.5mm 2mm; font-size: 1.2em; }
+</style></head><body>
+<div class="head"><span class="no">#${o.dailyNo}</span><span class="type">${ORDER_TYPE_LABEL[o.type] ?? ''}</span></div>
+<div class="time">${esc(o.createdAt.slice(11, 16))} · المطبخ</div>
+${items}
+${o.note ? `<div class="note">ملاحظة: ${esc(o.note)}</div>` : ''}
+</body></html>`
 }

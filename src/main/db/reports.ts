@@ -1,22 +1,32 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { SalesReport, SalesRow } from '../../shared/types'
+import type { OrderType, SalesReport, SalesRow } from '../../shared/types'
 import { isIsoDate, type DateRange } from '../../shared/dates'
 import { PosError } from './repo'
 
 export { presetRange } from '../../shared/dates'
 
 type Row = Record<string, any>
-const PAID = "o.status = 'paid' AND o.business_date BETWEEN ? AND ?"
+// ?1 = from, ?2 = to, ?3 = order type or NULL for all
+const PAID = "o.status = 'paid' AND o.business_date BETWEEN ?1 AND ?2 AND (?3 IS NULL OR o.type = ?3)"
+const TYPES: OrderType[] = ['dine_in', 'takeaway', 'delivery']
 
-export function salesReport(db: DatabaseSync, range: DateRange): SalesReport {
+export function salesReport(db: DatabaseSync, range: DateRange, opts: { type?: OrderType | null } = {}): SalesReport {
   const { from, to } = range
+  const type = opts.type ?? null
+  if (type !== null && !TYPES.includes(type)) throw new PosError('نوع الطلب غير صحيح')
   if (!isIsoDate(from) || !isIsoDate(to)) throw new PosError('التاريخ غير صحيح')
   if (from > to) throw new PosError('تاريخ البداية بعد تاريخ النهاية')
-  const all = <T = Row>(sql: string) => db.prepare(sql).all(from, to) as T[]
-  const one = (sql: string) => db.prepare(sql).get(from, to) as Row
+  const all = <T = Row>(sql: string) => db.prepare(sql).all(from, to, type) as T[]
+  const one = (sql: string) => db.prepare(sql).get(from, to, type) as Row
 
-  const s = one(`SELECT COUNT(*) AS orders, COALESCE(SUM(total), 0) AS revenue FROM orders o WHERE ${PAID}`)
-  const c = one(`SELECT COUNT(*) AS n, COALESCE(SUM(total), 0) AS t FROM orders o WHERE o.status = 'cancelled' AND o.business_date BETWEEN ? AND ?`)
+  const s = one(`SELECT COUNT(*) AS orders, COALESCE(SUM(total), 0) AS revenue, COALESCE(SUM(delivery_fee), 0) AS fees FROM orders o WHERE ${PAID}`)
+  const c = one(`SELECT COUNT(*) AS n, COALESCE(SUM(total), 0) AS t FROM orders o WHERE o.status = 'cancelled' AND o.business_date BETWEEN ?1 AND ?2 AND (?3 IS NULL OR o.type = ?3)`)
+  // always all three types, ignoring the filter, so the owner can compare them side by side
+  const typeRows = new Map((db.prepare(`SELECT o.type, COUNT(*) AS orders, SUM(o.total) AS revenue FROM orders o
+    WHERE o.status = 'paid' AND o.business_date BETWEEN ? AND ? GROUP BY o.type`).all(from, to) as Row[]).map((r) => [r.type, r]))
+  const exp = db.prepare(`SELECT c.name, SUM(e.amount) AS amount FROM expenses e JOIN expense_categories c ON c.id = e.category_id
+    WHERE e.deleted_at IS NULL AND e.business_date BETWEEN ? AND ? GROUP BY c.id ORDER BY amount DESC, c.name`).all(from, to) as Row[]
+  const expTotal = exp.reduce((a, r) => a + r.amount, 0)
   const d = one(`SELECT COALESCE(SUM(l.qty), 0) AS n FROM order_lines l JOIN orders o ON o.id = l.order_id WHERE ${PAID} AND l.kind = 'koshary'`)
 
   const hours = new Map(all(`SELECT o.hour, COUNT(*) AS orders, SUM(o.total) AS revenue FROM orders o WHERE ${PAID} GROUP BY o.hour`).map((r) => [r.hour, r]))
@@ -26,13 +36,14 @@ export function salesReport(db: DatabaseSync, range: DateRange): SalesReport {
     range: { from, to },
     summary: {
       revenue: s.revenue, orders: s.orders, avgOrder: s.orders ? Math.round(s.revenue / s.orders) : 0,
-      cancelledCount: c.n, cancelledTotal: c.t, dishes: d.n
+      cancelledCount: c.n, cancelledTotal: c.t, dishes: d.n, deliveryFees: s.fees
     },
+    expenses: { total: expTotal, byCategory: exp.map((r) => ({ name: r.name, amount: r.amount })) },
+    net: type === null ? s.revenue - expTotal : null,
     byDay: all(`SELECT o.business_date AS date, COUNT(*) AS orders, SUM(o.total) AS revenue FROM orders o WHERE ${PAID} GROUP BY o.business_date ORDER BY o.business_date`)
       .map((r) => ({ date: r.date, orders: r.orders, revenue: r.revenue })),
     byHour: Array.from({ length: 24 }, (_, hour) => ({ hour, orders: hours.get(hour)?.orders ?? 0, revenue: hours.get(hour)?.revenue ?? 0 })),
-    byType: all(`SELECT o.type, COUNT(*) AS orders, SUM(o.total) AS revenue FROM orders o WHERE ${PAID} GROUP BY o.type ORDER BY o.type`)
-      .map((r) => ({ type: r.type, orders: r.orders, revenue: r.revenue })),
+    byType: TYPES.map((t) => ({ type: t, orders: typeRows.get(t)?.orders ?? 0, revenue: typeRows.get(t)?.revenue ?? 0 })),
     // size revenue = dish price only; add-on revenue is reported separately
     sizes: rows(`SELECT l.name, SUM(l.qty) AS qty, SUM(l.unit_price * l.qty) AS revenue FROM order_lines l JOIN orders o ON o.id = l.order_id
       WHERE ${PAID} AND l.kind = 'koshary' GROUP BY l.name ORDER BY qty DESC, l.name`),

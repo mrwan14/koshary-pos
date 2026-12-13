@@ -108,5 +108,10 @@ export const Icon = {
   store: I(<><path d="M3 9 5 3h14l2 6M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0zM5 13v8h14v-8" /></>),
   db: I(<><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></>),
   back: I(<path d="M9 18l6-6-6-6" />),
-  plus: I(<path d="M12 5v14M5 12h14" />)
+  plus: I(<path d="M12 5v14M5 12h14" />),
+  chart: I(<path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />),
+  clock: I(<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>),
+  receipt: I(<><path d="M6 2h12v20l-3-2-3 2-3-2-3 2z" /><path d="M9 7h6M9 11h6M9 15h4" /></>),
+  wallet: I(<><rect x="2" y="6" width="20" height="14" rx="2" /><path d="M2 10h20M16 15h2" /></>),
+  box: I(<><path d="M21 8 12 3 3 8v8l9 5 9-5z" /><path d="M3 8l9 5 9-5M12 13v8" /></>)
 }

@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs'
-import type { Order, SalesReport } from '../shared/types'
+import { ORDER_TYPE_LABEL, type Expense, type Order, type OrderType, type SalesReport, type ZReport } from '../shared/types'
 
 const egp = (p: number) => Math.round(p) / 100
 const HOURS = (h: number) => `${String(h).padStart(2, '0')}:00`
@@ -14,7 +14,7 @@ function sheet(wb: ExcelJS.Workbook, name: string, headers: string[], rows: (str
   return ws
 }
 
-export async function buildWorkbook(r: SalesReport, orders: Order[]): Promise<Buffer> {
+export async function buildWorkbook(r: SalesReport, orders: Order[], extra: { expenses: Expense[]; shifts: ZReport[]; type?: OrderType | null } = { expenses: [], shifts: [] }): Promise<Buffer> {
   const wb = new ExcelJS.Workbook()
   wb.creator = 'Koshary POS'
   wb.created = new Date()
@@ -22,10 +22,11 @@ export async function buildWorkbook(r: SalesReport, orders: Order[]): Promise<Bu
 
   const summary = wb.addWorksheet('ملخص', { views: [{ rightToLeft: true }] })
   ;[
-    ['من', r.range.from], ['إلى', r.range.to],
+    ['من', r.range.from], ['إلى', r.range.to], ['نوع الطلب', extra.type ? ORDER_TYPE_LABEL[extra.type] : 'الكل'],
     ['إجمالي المبيعات (ج.م)', egp(s.revenue)], ['عدد الطلبات', s.orders], ['متوسط الطلب (ج.م)', egp(s.avgOrder)],
-    ['عدد أطباق الكشري', s.dishes], ['طلبات ملغاة', s.cancelledCount], ['قيمة الملغى (ج.م)', egp(s.cancelledTotal)],
-    ...r.byType.map((t) => [t.type === 'dine_in' ? 'صالة (ج.م)' : 'تيك أواي (ج.م)', egp(t.revenue)])
+    ['عدد أطباق الكشري', s.dishes], ['رسوم التوصيل (ج.م)', egp(s.deliveryFees)], ['طلبات ملغاة', s.cancelledCount], ['قيمة الملغى (ج.م)', egp(s.cancelledTotal)],
+    ['المصروفات (ج.م)', egp(r.expenses.total)], ...(r.net === null ? [] : [['الصافي (ج.م)', egp(r.net)]]),
+    ...r.byType.map((t) => [`${ORDER_TYPE_LABEL[t.type]} (ج.م)`, egp(t.revenue)])
   ].forEach((row) => summary.addRow(row))
   summary.getColumn(1).width = 26
   summary.getColumn(1).font = { bold: true }
@@ -41,11 +42,17 @@ export async function buildWorkbook(r: SalesReport, orders: Order[]): Promise<Bu
   sheet(wb, 'الطلبات',
     ['رقم اليوم', 'التاريخ والوقت', 'النوع', 'الأصناف', 'الإجمالي (ج.م)', 'الحالة', 'الكاشير', 'سبب الإلغاء'],
     [...orders].reverse().map((o) => [
-      o.dailyNo, o.createdAt, o.type === 'dine_in' ? 'صالة' : 'تيك أواي',
+      o.dailyNo, o.createdAt, ORDER_TYPE_LABEL[o.type] ?? o.type,
       o.lines.map((l) => `${l.qty}× ${l.kind === 'koshary' ? 'كشري ' : ''}${l.name}${l.addons.length ? ` (+${l.addons.map((a) => a.name).join(' +')})` : ''}`).join('، '),
       egp(o.total), o.status === 'paid' ? 'مدفوع' : 'ملغي', o.userName, o.cancelReason ?? ''
     ]),
     [10, 20, 10, 60, 14, 10, 14, 24])
+
+  sheet(wb, 'المصروفات', ['التاريخ', 'التصنيف', 'ملاحظة', 'المبلغ (ج.م)', 'من الدرج', 'بواسطة'],
+    extra.expenses.map((e) => [e.createdAt, e.categoryName, e.note ?? '', egp(e.amount), e.fromDrawer ? 'نعم' : 'لا', e.userName]), [20, 16, 36, 14, 10, 14])
+  sheet(wb, 'الورديات', ['الوردية', 'الكاشير', 'من', 'إلى', 'بداية الدرج', 'الطلبات', 'المبيعات', 'مصروفات الدرج', 'المتوقع', 'الفعلي', 'الفرق'],
+    extra.shifts.map((z) => [z.shiftId, z.openedBy, z.openedAt, z.closedAt ?? 'مفتوحة', egp(z.openingCash), z.ordersCount, egp(z.revenue),
+      egp(z.drawerExpenses), egp(z.expectedCash), z.countedCash == null ? '' : egp(z.countedCash), z.difference == null ? '' : egp(z.difference)]))
 
   return Buffer.from(await wb.xlsx.writeBuffer())
 }

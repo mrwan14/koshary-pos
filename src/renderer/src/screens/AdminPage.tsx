@@ -3,19 +3,29 @@ import type { MenuEntry, Settings, User } from '@shared/types'
 import { toInputAmount, toPiasters } from '@shared/pricing'
 import { api, type Menu } from '../api'
 import { Button, Icon, Spinner, Switch, toast } from '../components/ui'
+import ReportsPanel from './admin/ReportsPanel'
+import ShiftsPanel from './admin/ShiftsPanel'
+import ExpensesPanel from './admin/ExpensesPanel'
+import StockPanel from './admin/StockPanel'
+import { OrdersView } from './OrdersDialog'
 
-type Section = 'menu' | 'users' | 'shop' | 'printer' | 'backup'
-const SECTIONS: { id: Section; label: string; hint: string; icon: keyof typeof Icon }[] = [
-  { id: 'menu', label: 'الأسعار والإضافات', hint: 'أحجام الكشري، الإضافات، المشروبات', icon: 'menu' },
-  { id: 'users', label: 'الموظفون', hint: 'الكاشيرية والمديرين والأرقام السرية', icon: 'users' },
-  { id: 'shop', label: 'بيانات المحل والإيصال', hint: 'الاسم، اللوجو، الضريبة، شكل الإيصال', icon: 'store' },
-  { id: 'printer', label: 'الطابعة', hint: 'اختيار الطابعة وطباعة تجربة', icon: 'print' },
-  { id: 'backup', label: 'النسخ الاحتياطي', hint: 'حفظ واسترجاع البيانات', icon: 'db' }
+type Section = 'reports' | 'shifts' | 'orders' | 'expenses' | 'stock' | 'menu' | 'users' | 'shop' | 'printer' | 'backup'
+const SECTIONS: { id: Section; label: string; hint: string; icon: keyof typeof Icon; group: 'ops' | 'settings' }[] = [
+  { id: 'reports', label: 'التقارير', hint: 'المبيعات والمصروفات والصافي حسب نوع الطلب', icon: 'chart', group: 'ops' },
+  { id: 'shifts', label: 'الورديات', hint: 'دخل كل كاشير وفرق الدرج', icon: 'clock', group: 'ops' },
+  { id: 'orders', label: 'الطلبات', hint: 'كل الطلبات، إعادة الطباعة والإلغاء', icon: 'receipt', group: 'ops' },
+  { id: 'expenses', label: 'المصروفات', hint: 'تسجيل ومراجعة المصروفات', icon: 'wallet', group: 'ops' },
+  { id: 'stock', label: 'المخزن', hint: 'الكميات والاستلام والصرف', icon: 'box', group: 'ops' },
+  { id: 'menu', label: 'الأسعار والإضافات', hint: 'أحجام الكشري، الإضافات، المشروبات', icon: 'menu', group: 'settings' },
+  { id: 'users', label: 'الموظفون', hint: 'الكاشيرية والمديرين والأرقام السرية', icon: 'users', group: 'settings' },
+  { id: 'shop', label: 'المحل والإيصال', hint: 'الاسم، اللوجو، الضريبة، التوصيل', icon: 'store', group: 'settings' },
+  { id: 'printer', label: 'الطابعات', hint: 'طابعة الإيصال وطابعة المطبخ', icon: 'print', group: 'settings' },
+  { id: 'backup', label: 'النسخ الاحتياطي', hint: 'حفظ واسترجاع البيانات', icon: 'db', group: 'settings' }
 ]
 const field = 'w-full p-3 rounded-xl border-2 border-line focus:border-brand outline-none text-lg bg-surface'
 
-export default function SettingsPage({ user, onClose }: { user: User; onClose: () => void }) {
-  const [section, setSection] = useState<Section>('menu')
+export default function AdminPage({ user, onClose, initial = 'reports' }: { user: User; onClose: () => void; initial?: Section }) {
+  const [section, setSection] = useState<Section>(initial)
   const dirty = useRef(false) // set by sections with unsaved edits
   const leave = (fn: () => void) => {
     if (dirty.current && !window.confirm('لديك تغييرات غير محفوظة. هل تريد تركها؟')) return
@@ -36,26 +46,34 @@ export default function SettingsPage({ user, onClose }: { user: User; onClose: (
         <button onClick={() => leave(onClose)} className="flex items-center gap-1 font-bold text-lg rounded-xl px-3 py-2 hover:bg-bg">
           <Icon.back className="w-6 h-6" />رجوع للكاشير
         </button>
-        <h1 className="text-2xl font-extrabold">الإعدادات</h1>
+        <h1 className="text-2xl font-extrabold">لوحة المدير</h1>
       </header>
       <div className="flex-1 min-h-0 flex">
-        <nav className="w-72 shrink-0 bg-surface border-l border-line p-3 flex flex-col gap-1" aria-label="أقسام الإعدادات">
-          {SECTIONS.map((s) => {
+        <nav className="w-72 shrink-0 bg-surface border-l border-line p-3 flex flex-col gap-1 overflow-auto" aria-label="أقسام لوحة المدير">
+          {SECTIONS.map((s, i) => {
             const Ico = Icon[s.icon]
             const on = s.id === section
             return (
-              <button key={s.id} onClick={() => leave(() => setSection(s.id))} aria-current={on ? 'page' : undefined}
-                className={`text-right rounded-xl px-4 py-3 flex gap-3 items-start ${on ? 'bg-ink text-white' : 'hover:bg-bg'}`}>
+              <div key={s.id}>
+              {i > 0 && SECTIONS[i - 1].group !== s.group && <div className="text-xs font-extrabold text-muted px-4 pt-4 pb-1">الإعدادات</div>}
+              <button onClick={() => leave(() => setSection(s.id))} aria-current={on ? 'page' : undefined}
+                className={`w-full text-right rounded-xl px-4 py-2.5 flex gap-3 items-start ${on ? 'bg-ink text-white' : 'hover:bg-bg'}`}>
                 <Ico className="w-6 h-6 mt-0.5 shrink-0" />
                 <span><span className="block font-extrabold text-lg">{s.label}</span><span className={`block text-sm ${on ? 'text-white/70' : 'text-muted'}`}>{s.hint}</span></span>
               </button>
+              </div>
             )
           })}
         </nav>
         <main className="flex-1 min-w-0 overflow-auto">
-          <div className="max-w-5xl mx-auto p-6 pb-28">
+          <div className={`${current.group === 'ops' ? 'max-w-7xl' : 'max-w-5xl'} mx-auto p-6 pb-28`}>
             <h2 className="text-3xl font-extrabold mb-1">{current.label}</h2>
             <p className="text-muted mb-6">{current.hint}</p>
+            {section === 'reports' && <ReportsPanel />}
+            {section === 'shifts' && <ShiftsPanel />}
+            {section === 'orders' && <OrdersView isAdmin />}
+            {section === 'expenses' && <ExpensesPanel />}
+            {section === 'stock' && <StockPanel />}
             {section === 'menu' && <MenuSection setDirty={markDirty} />}
             {section === 'users' && <UsersSection me={user} />}
             {section === 'shop' && <ShopSection setDirty={markDirty} />}
@@ -292,7 +310,7 @@ function ShopSection({ setDirty }: { setDirty: (d: boolean) => void }) {
   const [busy, setBusy] = useState(false)
   useEffect(() => { api.settings().then((x) => { setSaved(x); setS(x) }).catch((e) => toast.error(e.message)) }, [])
 
-  const keys = ['shopName', 'address', 'phone', 'footer', 'taxPct', 'servicePct', 'logo', 'paperWidth'] as const
+  const keys = ['shopName', 'address', 'phone', 'footer', 'taxPct', 'servicePct', 'logo', 'paperWidth', 'deliveryFee'] as const
   const changed = s && saved ? keys.filter((k) => s[k] !== saved[k]).length : 0
   useEffect(() => { setDirty(changed > 0) }, [changed, setDirty])
 
@@ -315,7 +333,7 @@ function ShopSection({ setDirty }: { setDirty: (d: boolean) => void }) {
   const save = async () => {
     setBusy(true)
     try {
-      const out = await api.saveSettings({ shopName: s.shopName, address: s.address, phone: s.phone, footer: s.footer, taxPct: s.taxPct, servicePct: s.servicePct, logo: s.logo, paperWidth: s.paperWidth })
+      const out = await api.saveSettings({ shopName: s.shopName, address: s.address, phone: s.phone, footer: s.footer, taxPct: s.taxPct, servicePct: s.servicePct, logo: s.logo, paperWidth: s.paperWidth, deliveryFee: s.deliveryFee })
       setSaved(out); setS(out); toast.ok('تم الحفظ')
     } catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
   }
@@ -344,7 +362,11 @@ function ShopSection({ setDirty }: { setDirty: (d: boolean) => void }) {
             </div>
           </div>
         </Card>
-        <Card title="الضريبة والخدمة" sub="اتركها صفر لو مش بتضيفها على الحساب.">
+        <Card title="التوصيل" sub="تُضاف على طلبات التوصيل فقط، بدون ضريبة.">
+          <label className="block max-w-xs"><span className="block font-bold mb-1">رسوم التوصيل (ج.م)</span>
+            <input value={toInputAmount(s.deliveryFee)} inputMode="decimal" onChange={(e) => { const p = toPiasters(e.target.value.replace(/[^\d.]/g, '') || '0'); if (p !== null) set({ deliveryFee: p }) }} className={`${field} tabular`} /></label>
+        </Card>
+        <Card title="الضريبة والخدمة" sub="الخدمة على طلبات الصالة فقط، والضريبة على كل الطلبات. اتركها صفر لو مش بتضيفها.">
           <div className="grid grid-cols-2 gap-4">
             {(['servicePct', 'taxPct'] as const).map((k) => (
               <label key={k}><span className="block font-bold mb-1">{k === 'servicePct' ? 'الخدمة' : 'الضريبة'} %</span>
@@ -410,6 +432,17 @@ function PrinterSection() {
             )
           })}
         </div>
+      </Card>
+      <Card title="تذكرة المطبخ" sub="تُطبع بعد إيصال العميل: الأصناف والإضافات والملاحظة فقط، بدون أسعار."
+        action={<Switch checked={s.kitchenTicket} label="طباعة تذكرة المطبخ" onChange={async (v) => { setS({ ...s, kitchenTicket: v }); try { await api.saveSettings({ kitchenTicket: v }); toast.ok(v ? 'تم تفعيل تذكرة المطبخ' : 'تم إيقاف تذكرة المطبخ') } catch (e) { toast.error((e as Error).message) } }} />}>
+        {s.kitchenTicket ? (
+          <label className="block"><span className="block font-bold mb-1">طابعة المطبخ</span>
+            <select value={s.kitchenPrinterName} onChange={async (e) => { const v = e.target.value; setS({ ...s, kitchenPrinterName: v }); try { await api.saveSettings({ kitchenPrinterName: v }); toast.ok('تم الحفظ') } catch (err) { toast.error((err as Error).message) } }}
+              className="w-full p-3 rounded-xl border-2 border-line bg-surface text-lg">
+              <option value="">نفس طابعة الإيصال</option>
+              {printers.map((p) => <option key={p.name} value={p.name}>{p.displayName}</option>)}
+            </select></label>
+        ) : <p className="text-muted">متوقفة — سيُطبع إيصال العميل فقط.</p>}
       </Card>
       <Card title="جرّب الطابعة" sub="يطبع إيصالاً تجريبياً للتأكد من الاتصال وعرض الورق.">
         <Button size="lg" disabled={testing} onClick={test}><span className="flex items-center gap-2"><Icon.print />{testing ? 'جاري الطباعة…' : 'طباعة تجربة'}</span></Button>

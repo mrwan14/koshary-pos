@@ -5,7 +5,7 @@ import type { KeyedLine } from '@shared/cart'
 import { api } from '../api'
 import { Button, Icon, Keypad, Modal, toast } from '../components/ui'
 
-type Done = { order: Order; printed: boolean; printError?: string }
+type Done = { order: Order; printed: boolean; printError?: string; kitchenPrinted: boolean | null; kitchenError?: string }
 
 export default function PayDialog({ cart, type, total, onPaid, onClose }: {
   cart: KeyedLine[]; type: OrderType; total: number; onPaid: (o: Order) => void; onClose: () => void
@@ -14,6 +14,13 @@ export default function PayDialog({ cart, type, total, onPaid, onClose }: {
   const [fresh, setFresh] = useState(true) // first key press replaces the pre-filled amount
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState<Done | null>(null)
+  const [phone, setPhone] = useState('')
+  const [address, setAddress] = useState('')
+  const [name, setName] = useState('')
+  const [note, setNote] = useState('')
+  const [showNote, setShowNote] = useState(false)
+  const isDelivery = type === 'delivery'
+  const deliveryOk = !isDelivery || (/^\+?[\d\s-]{6,20}$/.test(phone.trim()) && address.trim().length >= 2)
   // one id per checkout so a double click / retry never creates two orders
   const clientRef = useRef(crypto.randomUUID())
 
@@ -34,9 +41,13 @@ export default function PayDialog({ cart, type, total, onPaid, onClose }: {
 
   const pay = async () => {
     if (busy || change === null || receivedP === null) return
+    if (!deliveryOk) return toast.error('اكتب رقم التليفون والعنوان للتوصيل')
     setBusy(true)
     try {
-      const r = await api.createOrder({ clientRef: clientRef.current, type, received: receivedP, lines: cart.map(({ key: _k, ...l }) => l) })
+      const r = await api.createOrder({
+        clientRef: clientRef.current, type, received: receivedP, lines: cart.map(({ key: _k, ...l }) => l),
+        note: note.trim() || undefined, customer: isDelivery ? { phone, address, name } : undefined
+      })
       onPaid(r.order)
       setDone(r)
     } catch (e) {
@@ -49,8 +60,30 @@ export default function PayDialog({ cart, type, total, onPaid, onClose }: {
   if (done) return <PaidView done={done} onNext={onClose} />
 
   return (
-    <Modal title="الدفع نقداً" onClose={busy ? undefined : onClose} width="max-w-4xl">
-      <form onSubmit={(e) => { e.preventDefault(); pay() }} className="grid grid-cols-2 gap-6">
+    <Modal title={isDelivery ? 'طلب توصيل — الدفع' : 'الدفع نقداً'} onClose={busy ? undefined : onClose} width="max-w-4xl">
+      <form onSubmit={(e) => { e.preventDefault(); pay() }} className="grid grid-cols-2 gap-x-6 gap-y-4">
+        {isDelivery && (
+          <fieldset className="col-span-2 rounded-xl border-2 border-brand bg-brand-soft/40 p-3 grid grid-cols-[1fr_1fr_2fr] gap-3">
+            <legend className="px-2 font-extrabold">بيانات التوصيل</legend>
+            <label><span className="block text-sm font-bold mb-1">التليفون *</span>
+              <input autoFocus value={phone} onChange={(e) => setPhone(e.target.value.replace(/[^\d\s+-]/g, '').slice(0, 20))} inputMode="tel" dir="ltr"
+                className="w-full p-2.5 rounded-lg border-2 border-line focus:border-brand outline-none text-lg tabular text-right bg-surface" /></label>
+            <label><span className="block text-sm font-bold mb-1">الاسم</span>
+              <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} className="w-full p-2.5 rounded-lg border-2 border-line focus:border-brand outline-none text-lg bg-surface" /></label>
+            <label><span className="block text-sm font-bold mb-1">العنوان *</span>
+              <input value={address} onChange={(e) => setAddress(e.target.value)} maxLength={200} placeholder="الشارع، رقم العمارة، الدور، علامة مميزة"
+                className="w-full p-2.5 rounded-lg border-2 border-line focus:border-brand outline-none text-lg bg-surface" /></label>
+          </fieldset>
+        )}
+        <div className="col-span-2">
+          {showNote || note ? (
+            <label className="flex items-center gap-3"><span className="font-bold shrink-0">ملاحظة للمطبخ</span>
+              <input autoFocus={!isDelivery} value={note} onChange={(e) => setNote(e.target.value)} maxLength={120} placeholder="مثلاً: بدون شطة، الصلصة على جنب"
+                className="flex-1 p-2.5 rounded-lg border-2 border-line focus:border-brand outline-none text-lg" /></label>
+          ) : (
+            <button type="button" onClick={() => setShowNote(true)} className="font-bold text-lentil flex items-center gap-1"><Icon.plus />ملاحظة للمطبخ</button>
+          )}
+        </div>
         <div className="flex flex-col gap-4">
           <div className="flex justify-between items-baseline">
             <span className="text-xl text-muted">الإجمالي</span>
@@ -58,7 +91,7 @@ export default function PayDialog({ cart, type, total, onPaid, onClose }: {
           </div>
           <label className="flex flex-col gap-1">
             <span className="text-xl text-muted">المبلغ المستلم من العميل</span>
-            <input autoFocus inputMode="decimal" value={received} aria-label="المبلغ المستلم"
+            <input autoFocus={!isDelivery && !showNote} inputMode="decimal" value={received} aria-label="المبلغ المستلم"
               onFocus={(e) => e.target.select()}
               onChange={(e) => { setFresh(false); setReceived(e.target.value.replace(/[^\d.]/g, '').slice(0, 9)) }}
               className="text-center text-6xl font-extrabold py-3 rounded-xl border-2 border-line focus:border-brand outline-none tabular" />
@@ -75,7 +108,8 @@ export default function PayDialog({ cart, type, total, onPaid, onClose }: {
             <span className="text-2xl font-bold">{change === null ? 'المبلغ أقل من الإجمالي' : 'الباقي للعميل'}</span>
             {change !== null && <span className="text-5xl font-extrabold tabular">{formatAmount(change)}</span>}
           </div>
-          <Button type="submit" variant="ok" size="xl" disabled={busy || change === null}>
+          {!deliveryOk && <p className="text-danger font-bold -mb-2">اكتب التليفون والعنوان لإكمال طلب التوصيل</p>}
+          <Button type="submit" variant="ok" size="xl" disabled={busy || change === null || !deliveryOk}>
             {busy ? 'جاري الحفظ والطباعة…' : change ? `تأكيد · الباقي ${formatAmount(change)}` : 'تأكيد وطباعة'}
           </Button>
         </div>
@@ -87,22 +121,13 @@ export default function PayDialog({ cart, type, total, onPaid, onClose }: {
 
 /** Stays on screen after paying so the cashier can read the change while counting it out. */
 function PaidView({ done, onNext }: { done: Done; onNext: () => void }) {
-  const [printed, setPrinted] = useState(done.printed)
-  const [printError, setPrintError] = useState(done.printError)
-  const [printing, setPrinting] = useState(false)
   const nextRef = useRef<HTMLButtonElement>(null)
   useEffect(() => { nextRef.current?.focus() }, [])
-
-  const reprint = async () => {
-    setPrinting(true)
-    try { await api.reprint(done.order.id); setPrinted(true); setPrintError(undefined) }
-    catch (e) { setPrintError((e as Error).message) } finally { setPrinting(false) }
-  }
   const o = done.order
 
   return (
     <Modal title={`تم حفظ الطلب #${o.dailyNo}`} onClose={onNext} width="max-w-xl">
-      <div className="flex flex-col items-center gap-5 text-center">
+      <div className="flex flex-col items-center gap-4 text-center">
         <div className="w-16 h-16 rounded-full bg-ok text-white grid place-items-center"><Icon.check className="w-9 h-9" /></div>
         {o.change > 0 ? (
           <div>
@@ -113,13 +138,27 @@ function PaidView({ done, onNext }: { done: Done; onNext: () => void }) {
         ) : (
           <div className="text-3xl font-extrabold">لا يوجد باقي</div>
         )}
-        <div className={`w-full rounded-xl px-4 py-3 flex items-center gap-3 text-lg font-bold ${printed ? 'bg-ok-soft text-ok' : 'bg-danger-soft text-danger'}`} role="status">
-          {printed ? <Icon.print /> : <Icon.warn />}
-          <span className="flex-1 text-right">{printed ? 'تمت طباعة الإيصال' : `لم تتم الطباعة${printError ? `: ${printError}` : ''}`}</span>
-          {!printed && <Button variant="ghost" disabled={printing} onClick={reprint}>{printing ? 'جاري…' : 'إعادة الطباعة'}</Button>}
-        </div>
+        <PrintStatus orderId={o.id} what="receipt" label="إيصال العميل" ok={done.printed} error={done.printError} />
+        {done.kitchenPrinted !== null && <PrintStatus orderId={o.id} what="kitchen" label="تذكرة المطبخ" ok={done.kitchenPrinted} error={done.kitchenError} />}
         <Button ref={nextRef} variant="primary" size="xl" className="w-full" onClick={onNext}>طلب جديد <kbd className="!border-white/40 text-base">Enter</kbd></Button>
       </div>
     </Modal>
+  )
+}
+
+function PrintStatus({ orderId, what, label, ok, error }: { orderId: number; what: 'receipt' | 'kitchen'; label: string; ok: boolean; error?: string }) {
+  const [printed, setPrinted] = useState(ok)
+  const [err, setErr] = useState(error)
+  const [busy, setBusy] = useState(false)
+  const retry = async () => {
+    setBusy(true)
+    try { await api.reprint(orderId, what); setPrinted(true); setErr(undefined) } catch (e) { setErr((e as Error).message) } finally { setBusy(false) }
+  }
+  return (
+    <div className={`w-full rounded-xl px-4 py-2.5 flex items-center gap-3 font-bold ${printed ? 'bg-ok-soft text-ok' : 'bg-danger-soft text-danger'}`} role="status">
+      {printed ? <Icon.print /> : <Icon.warn />}
+      <span className="flex-1 text-right">{label}: {printed ? 'تمت الطباعة' : `لم تتم الطباعة${err ? ` — ${err}` : ''}`}</span>
+      {!printed && <Button variant="ghost" disabled={busy} onClick={retry}>{busy ? 'جاري…' : 'إعادة'}</Button>}
+    </div>
   )
 }

@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, writeFileSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import { openDb } from './db/schema'
+import { openDb, SCHEMA_VERSION } from './db/schema'
 import { Repo } from './db/repo'
 import { backupNow, listBackups, validateBackupFile, needsDailyBackup, BACKUP_KEEP } from './backup'
 
@@ -67,8 +67,8 @@ describe('backup', () => {
 describe('backup version guard', () => {
   it('rejects a backup from a newer app version', () => {
     const p = backupNow(repo.db, dir)
-    expect(validateBackupFile(p, 1)).toBe(true)
-    expect(validateBackupFile(p, 0)).toBe(false)
+    expect(validateBackupFile(p, SCHEMA_VERSION())).toBe(true)
+    expect(validateBackupFile(p, SCHEMA_VERSION() - 1)).toBe(false)
   })
 })
 
@@ -82,7 +82,7 @@ describe('restoreInto', () => {
     src.createItem({ name: 'من النسخة', price: 200 })
     const bk = backupNow(src.db, join(dir, 'bk'))
 
-    restoreInto(bk, livePath, 1, () => live.db.close())
+    restoreInto(bk, livePath, SCHEMA_VERSION(), () => live.db.close())
     const after = new Repo(new DatabaseSync(livePath))
     expect(after.listItems().map((i) => i.name)).toEqual(['من النسخة'])
     after.db.close()
@@ -96,7 +96,7 @@ describe('restoreInto', () => {
     live.createItem({ name: 'قديم', price: 100 })
     const junk = join(dir, 'junk.db'); writeFileSync(junk, 'nope')
     let closed = false
-    expect(() => restoreInto(junk, livePath, 1, () => { closed = true })).toThrow()
+    expect(() => restoreInto(junk, livePath, SCHEMA_VERSION(), () => { closed = true })).toThrow()
     expect(closed).toBe(false)
     expect(live.listItems().map((i) => i.name)).toEqual(['قديم'])
   })

@@ -69,6 +69,75 @@ const MIGRATIONS: string[] = [
   CREATE INDEX idx_line_addons_line ON order_line_addons(line_id);
   CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   CREATE TABLE audit_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL DEFAULT (datetime('now')), user_id INTEGER, action TEXT NOT NULL, details TEXT);
+  `,
+  `
+  CREATE TABLE orders_v2 (
+    id INTEGER PRIMARY KEY,
+    client_ref TEXT NOT NULL UNIQUE,
+    daily_no INTEGER NOT NULL,
+    business_date TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    hour INTEGER NOT NULL,
+    type TEXT NOT NULL CHECK (type IN ('dine_in','takeaway','delivery')),
+    subtotal INTEGER NOT NULL,
+    service INTEGER NOT NULL,
+    tax INTEGER NOT NULL,
+    total INTEGER NOT NULL,
+    received INTEGER NOT NULL,
+    change INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'paid' CHECK (status IN ('paid','cancelled')),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    shift_id INTEGER NOT NULL REFERENCES shifts(id),
+    cancelled_at TEXT,
+    cancelled_by INTEGER REFERENCES users(id),
+    cancel_reason TEXT,
+    delivery_fee INTEGER NOT NULL DEFAULT 0,
+    customer_name TEXT,
+    customer_phone TEXT,
+    customer_address TEXT,
+    note TEXT,
+    UNIQUE (business_date, daily_no)
+  );
+  INSERT INTO orders_v2 (id, client_ref, daily_no, business_date, created_at, hour, type, subtotal, service, tax, total, received, change, status, user_id, shift_id, cancelled_at, cancelled_by, cancel_reason)
+    SELECT id, client_ref, daily_no, business_date, created_at, hour, type, subtotal, service, tax, total, received, change, status, user_id, shift_id, cancelled_at, cancelled_by, cancel_reason FROM orders;
+  DROP TABLE orders;
+  ALTER TABLE orders_v2 RENAME TO orders;
+  CREATE INDEX idx_orders_date ON orders(business_date);
+  CREATE INDEX idx_orders_shift ON orders(shift_id);
+  CREATE INDEX idx_orders_user_date ON orders(user_id, business_date);
+
+  CREATE TABLE expense_categories (id INTEGER PRIMARY KEY, name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);
+  CREATE TABLE stock_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, unit TEXT NOT NULL, min_qty REAL NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);
+  CREATE TABLE expenses (
+    id INTEGER PRIMARY KEY,
+    business_date TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    category_id INTEGER NOT NULL REFERENCES expense_categories(id),
+    amount INTEGER NOT NULL CHECK (amount > 0),
+    note TEXT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    shift_id INTEGER REFERENCES shifts(id),
+    from_drawer INTEGER NOT NULL DEFAULT 0,
+    stock_move_id INTEGER,
+    deleted_at TEXT,
+    deleted_by INTEGER REFERENCES users(id)
+  );
+  CREATE INDEX idx_expenses_date ON expenses(business_date);
+  CREATE INDEX idx_expenses_shift ON expenses(shift_id);
+  CREATE TABLE stock_moves (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL REFERENCES stock_items(id),
+    kind TEXT NOT NULL CHECK (kind IN ('in','out')),
+    qty REAL NOT NULL CHECK (qty > 0),
+    cost INTEGER,
+    note TEXT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    shift_id INTEGER REFERENCES shifts(id),
+    created_at TEXT NOT NULL,
+    business_date TEXT NOT NULL,
+    expense_id INTEGER REFERENCES expenses(id)
+  );
+  CREATE INDEX idx_stock_moves_item ON stock_moves(item_id);
   `
 ]
 
@@ -84,20 +153,40 @@ function seed(db: DatabaseSync) {
   db.prepare("INSERT INTO users (name, pin_hash, role, must_change_pin) VALUES ('المدير', ?, 'admin', 1)").run(hashPin('0000'))
 }
 
-export function openDb(db: DatabaseSync): DatabaseSync {
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;')
+function seedV2(db: DatabaseSync) {
+  const c = db.prepare('INSERT INTO expense_categories (name, sort) VALUES (?, ?)')
+  ;['إيجار', 'مرتبات', 'أنابيب غاز', 'كهرباء ومياه', 'خامات', 'صيانة', 'أخرى'].forEach((n, i) => c.run(n, i))
+  const it = db.prepare('INSERT INTO stock_items (name, unit, sort) VALUES (?, ?, ?)')
+  const items: [string, string][] = [['رز', 'كجم'], ['عدس', 'كجم'], ['مكرونة', 'كجم'], ['شعرية', 'كجم'], ['حمص', 'كجم'], ['بصل', 'كجم'], ['صلصة طماطم', 'كجم'], ['زيت', 'لتر'], ['خل', 'لتر'], ['أنابيب غاز', 'أنبوبة']]
+  items.forEach(([n, u], i) => it.run(n, u, i))
+}
+
+const SEEDS: Record<number, (db: DatabaseSync) => void> = { 0: seed, 1: seedV2 }
+
+/** Opens and migrates the database. `targetVersion` exists for upgrade tests only. */
+export function openDb(db: DatabaseSync, targetVersion = MIGRATIONS.length): DatabaseSync {
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;')
   const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number }
-  for (let v = version; v < MIGRATIONS.length; v++) {
-    db.exec('BEGIN')
-    try {
-      db.exec(MIGRATIONS[v])
-      if (v === 0) seed(db)
-      db.exec(`PRAGMA user_version = ${v + 1}`)
-      db.exec('COMMIT')
-    } catch (e) {
-      db.exec('ROLLBACK')
-      throw e
+  // Table rebuilds need foreign keys off (SQLite's documented ALTER procedure); they are
+  // checked before each commit and switched back on afterwards.
+  db.exec('PRAGMA foreign_keys = OFF')
+  try {
+    for (let v = version; v < targetVersion; v++) {
+      db.exec('BEGIN')
+      try {
+        db.exec(MIGRATIONS[v])
+        SEEDS[v]?.(db)
+        const broken = db.prepare('PRAGMA foreign_key_check').all()
+        if (broken.length) throw new Error(`migration ${v + 1} broke ${broken.length} foreign keys`)
+        db.exec(`PRAGMA user_version = ${v + 1}`)
+        db.exec('COMMIT')
+      } catch (e) {
+        db.exec('ROLLBACK')
+        throw e
+      }
     }
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON')
   }
   return db
 }

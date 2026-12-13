@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { computeTotals, MAX_QTY, MAX_RECEIVED, type CartLine } from '../../shared/pricing'
 import {
-  DEFAULT_SETTINGS, type CreateOrderInput, type MenuEntry, type Order, type OrderLine, type Role,
-  type Settings, type Shift, type User, type ZReport
+  DEFAULT_SETTINGS, type CreateOrderInput, type Expense, type ExpenseCategory, type MenuEntry, type Order, type OrderLine, type Role,
+  type Settings, type Shift, type StockItem, type StockMove, type User, type ZReport
 } from '../../shared/types'
 import { checkPin, hashPin, isValidPin } from './pin'
 import { localDate } from '../../shared/dates'
@@ -159,6 +159,9 @@ export class Repo {
       if (p[k] !== undefined && !(typeof p[k] === 'number' && p[k]! >= 0 && p[k]! <= 100)) throw new PosError('النسبة يجب أن تكون بين 0 و 100')
     }
     if (p.paperWidth !== undefined && p.paperWidth !== 80 && p.paperWidth !== 58) throw new PosError('عرض الورق غير صحيح')
+    if (p.deliveryFee !== undefined && !validPrice(p.deliveryFee)) throw new PosError('رسوم التوصيل غير صحيحة')
+    if (p.kitchenTicket !== undefined && typeof p.kitchenTicket !== 'boolean') throw new PosError('إعداد غير صحيح')
+    if (p.kitchenPrinterName !== undefined && (typeof p.kitchenPrinterName !== 'string' || p.kitchenPrinterName.length > 200)) throw new PosError('اسم الطابعة غير صحيح')
     const stmt = this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     for (const k of allowed) if (p[k] !== undefined) stmt.run(k, JSON.stringify(p[k]))
     return this.getSettings()
@@ -182,7 +185,8 @@ export class Repo {
     })
   }
   shiftReport(shiftId: number): ZReport {
-    const s = this.db.prepare('SELECT s.*, u.name AS user_name FROM shifts s JOIN users u ON u.id = s.user_id WHERE s.id = ?').get(shiftId) as Row | undefined
+    const s = this.db.prepare(`SELECT s.*, u.name AS user_name, c.name AS closed_by_name FROM shifts s
+      JOIN users u ON u.id = s.user_id LEFT JOIN users c ON c.id = s.closed_by WHERE s.id = ?`).get(shiftId) as Row | undefined
     if (!s) throw new PosError('الوردية غير موجودة')
     const agg = this.db.prepare(`
       SELECT
@@ -191,14 +195,23 @@ export class Repo {
         COALESCE(SUM(CASE WHEN status = 'cancelled' THEN 1 END), 0) AS c_n,
         COALESCE(SUM(CASE WHEN status = 'cancelled' THEN total END), 0) AS c_total
       FROM orders WHERE shift_id = ?`).get(shiftId) as Row
-    const expectedCash = s.opening_cash + agg.paid_total
+    const { d } = this.db.prepare('SELECT COALESCE(SUM(amount), 0) AS d FROM expenses WHERE shift_id = ? AND from_drawer = 1 AND deleted_at IS NULL').get(shiftId) as { d: number }
+    const expectedCash = s.opening_cash + agg.paid_total - d
     return {
-      shiftId, openedAt: s.opened_at, closedAt: s.closed_at, openedBy: s.user_name,
+      shiftId, openedAt: s.opened_at, closedAt: s.closed_at, openedBy: s.user_name, userId: s.user_id, closedBy: s.closed_by_name ?? null,
       openingCash: s.opening_cash, ordersCount: agg.paid_n, revenue: agg.paid_total,
-      cancelledCount: agg.c_n, cancelledTotal: agg.c_total, expectedCash,
+      cancelledCount: agg.c_n, cancelledTotal: agg.c_total, drawerExpenses: d, expectedCash,
       countedCash: s.counted_cash, difference: s.counted_cash == null ? null : s.counted_cash - expectedCash
     }
   }
+
+  /** Shifts opened in the date range (by local date), newest first. */
+  listShifts(f: { from: string; to: string; userId?: number }): ZReport[] {
+    const rows = this.db.prepare(`SELECT id FROM shifts WHERE substr(opened_at, 1, 10) BETWEEN ? AND ?
+      AND (? IS NULL OR user_id = ?) ORDER BY id DESC LIMIT 500`).all(f.from, f.to, f.userId ?? null, f.userId ?? null) as Row[]
+    return rows.map((r) => this.shiftReport(r.id))
+  }
+
   closeShift(userId: number, countedCash: number, now = new Date()): ZReport {
     if (!validPrice(countedCash)) throw new PosError('المبلغ غير صحيح')
     return this.tx(() => {
@@ -240,21 +253,35 @@ export class Repo {
     if (typeof input.clientRef !== 'string' || input.clientRef.length < 1 || input.clientRef.length > 64) throw new PosError('طلب غير صحيح')
     const existing = this.db.prepare('SELECT id FROM orders WHERE client_ref = ?').get(input.clientRef) as Row | undefined
     if (existing) return this.getOrder(existing.id)!
-    if (input.type !== 'dine_in' && input.type !== 'takeaway') throw new PosError('نوع الطلب غير صحيح')
+    if (!['dine_in', 'takeaway', 'delivery'].includes(input.type)) throw new PosError('نوع الطلب غير صحيح')
     if (!validPrice(input.received)) throw new PosError('المبلغ المستلم غير صحيح')
+    const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim() : null
+    if (note && note.length > 120) throw new PosError('الملاحظة طويلة (120 حرف كحد أقصى)')
+    let customer: { name: string | null; phone: string; address: string } | null = null
+    if (input.type === 'delivery') {
+      const c = input.customer ?? {}
+      const phone = typeof c.phone === 'string' ? c.phone.trim() : ''
+      const address = typeof c.address === 'string' ? c.address.trim() : ''
+      const name = typeof c.name === 'string' && c.name.trim() ? c.name.trim().slice(0, 60) : null
+      if (!/^\+?[\d\s-]{6,20}$/.test(phone)) throw new PosError('اكتب رقم التليفون للتوصيل')
+      if (address.length < 2 || address.length > 200) throw new PosError('اكتب العنوان للتوصيل')
+      customer = { name, phone, address }
+    }
 
     return this.tx(() => {
       const shift = this.currentShift()
       if (!shift) throw new PosError('افتح الوردية أولاً')
       const lines = this.priceLines(input.lines)
       const s = this.getSettings()
-      const t = computeTotals(lines, { taxPct: s.taxPct, servicePct: s.servicePct })
+      const t = computeTotals(lines, { taxPct: s.taxPct, servicePct: s.servicePct }, { type: input.type, deliveryFee: s.deliveryFee })
       if (input.received < t.total) throw new PosError('المبلغ المستلم أقل من الإجمالي')
       const date = localDate(now)
       const { n } = this.db.prepare('SELECT COALESCE(MAX(daily_no), 0) + 1 AS n FROM orders WHERE business_date = ?').get(date) as { n: number }
-      const r = this.db.prepare(`INSERT INTO orders (client_ref, daily_no, business_date, created_at, hour, type, subtotal, service, tax, total, received, change, user_id, shift_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(input.clientRef, n, date, localDateTime(now), now.getHours(), input.type, t.subtotal, t.service, t.tax, t.total, input.received, input.received - t.total, input.userId, shift.id)
+      const r = this.db.prepare(`INSERT INTO orders (client_ref, daily_no, business_date, created_at, hour, type, subtotal, service, tax, total, received, change, user_id, shift_id,
+          delivery_fee, customer_name, customer_phone, customer_address, note)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(input.clientRef, n, date, localDateTime(now), now.getHours(), input.type, t.subtotal, t.service, t.tax, t.total, input.received, input.received - t.total, input.userId, shift.id,
+          t.deliveryFee, customer?.name ?? null, customer?.phone ?? null, customer?.address ?? null, note)
       const orderId = Number(r.lastInsertRowid)
       const insLine = this.db.prepare('INSERT INTO order_lines (order_id, kind, ref_id, name, unit_price, qty, line_total) VALUES (?, ?, ?, ?, ?, ?, ?)')
       const insAddon = this.db.prepare('INSERT INTO order_line_addons (line_id, addon_id, name, price) VALUES (?, ?, ?, ?)')
@@ -271,7 +298,8 @@ export class Repo {
     return {
       id: r.id, dailyNo: r.daily_no, businessDate: r.business_date, createdAt: r.created_at, type: r.type,
       subtotal: r.subtotal, service: r.service, tax: r.tax, total: r.total, received: r.received, change: r.change,
-      status: r.status, userId: r.user_id, userName: r.user_name, shiftId: r.shift_id, cancelReason: r.cancel_reason, lines
+      status: r.status, userId: r.user_id, userName: r.user_name, shiftId: r.shift_id, cancelReason: r.cancel_reason, lines,
+      deliveryFee: r.delivery_fee ?? 0, customerName: r.customer_name ?? null, customerPhone: r.customer_phone ?? null, customerAddress: r.customer_address ?? null, note: r.note ?? null
     }
   }
 
@@ -305,5 +333,135 @@ export class Repo {
       this.audit(adminId, 'order.cancel', { orderId: id, reason })
       return this.getOrder(id)!
     })
+  }
+
+  // ---------- expenses ----------
+  private requireAdmin(actor: User | null | undefined) {
+    if (!actor || actor.role !== 'admin') throw new PosError('هذه العملية للمدير فقط')
+  }
+  listExpenseCategories(all = false): ExpenseCategory[] {
+    return (this.db.prepare(`SELECT * FROM expense_categories ${all ? '' : 'WHERE active = 1'} ORDER BY sort, id`).all() as Row[])
+      .map((r) => ({ id: r.id, name: r.name, sort: r.sort, active: !!r.active }))
+  }
+  createExpenseCategory(name: string): ExpenseCategory {
+    if (!validName(name)) throw new PosError('الاسم مطلوب')
+    const { m } = this.db.prepare('SELECT COALESCE(MAX(sort), -1) + 1 AS m FROM expense_categories').get() as { m: number }
+    const r = this.db.prepare('INSERT INTO expense_categories (name, sort) VALUES (?, ?)').run(name.trim(), m)
+    return this.listExpenseCategories(true).find((c) => c.id === Number(r.lastInsertRowid))!
+  }
+  updateExpenseCategory(id: number, p: { name?: string; active?: boolean }): ExpenseCategory {
+    const cur = this.listExpenseCategories(true).find((c) => c.id === id)
+    if (!cur) throw new PosError('التصنيف غير موجود')
+    const name = p.name ?? cur.name
+    if (!validName(name)) throw new PosError('الاسم مطلوب')
+    this.db.prepare('UPDATE expense_categories SET name = ?, active = ? WHERE id = ?').run(name.trim(), (p.active ?? cur.active) ? 1 : 0, id)
+    return this.listExpenseCategories(true).find((c) => c.id === id)!
+  }
+  private toExpense(r: Row): Expense {
+    return {
+      id: r.id, businessDate: r.business_date, createdAt: r.created_at, categoryId: r.category_id, categoryName: r.category_name,
+      amount: r.amount, note: r.note, userId: r.user_id, userName: r.user_name, shiftId: r.shift_id, fromDrawer: !!r.from_drawer, stockMoveId: r.stock_move_id
+    }
+  }
+  private getExpense(id: number): Expense | null {
+    const r = this.db.prepare(`SELECT e.*, c.name AS category_name, u.name AS user_name FROM expenses e
+      JOIN expense_categories c ON c.id = e.category_id JOIN users u ON u.id = e.user_id WHERE e.id = ?`).get(id) as Row | undefined
+    return r ? this.toExpense(r) : null
+  }
+  /** Cashiers always pay from the drawer (needs an open shift); admins choose. */
+  addExpense(input: { categoryId: number; amount: number; note?: string; fromDrawer?: boolean; stockMoveId?: number }, actor: User, now = new Date()): Expense {
+    if (!Number.isInteger(input.amount) || input.amount <= 0 || input.amount > MAX_RECEIVED) throw new PosError('المبلغ غير صحيح')
+    const cat = this.listExpenseCategories().find((c) => c.id === input.categoryId)
+    if (!cat) throw new PosError('اختر تصنيف المصروف')
+    const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 200) : null
+    const fromDrawer = actor.role === 'cashier' ? true : !!input.fromDrawer
+    const shift = this.currentShift()
+    if (fromDrawer && !shift) throw new PosError('افتح الوردية أولاً لصرف مبلغ من الدرج')
+    const r = this.db.prepare(`INSERT INTO expenses (business_date, created_at, category_id, amount, note, user_id, shift_id, from_drawer, stock_move_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(localDate(now), localDateTime(now), cat.id, input.amount, note, actor.id, fromDrawer ? shift!.id : null, fromDrawer ? 1 : 0, input.stockMoveId ?? null)
+    const e = this.getExpense(Number(r.lastInsertRowid))!
+    this.audit(actor.id, 'expense.add', { id: e.id, amount: e.amount, category: cat.name })
+    return e
+  }
+  listExpenses(f: { from: string; to: string }): Expense[] {
+    return (this.db.prepare(`SELECT e.*, c.name AS category_name, u.name AS user_name FROM expenses e
+      JOIN expense_categories c ON c.id = e.category_id JOIN users u ON u.id = e.user_id
+      WHERE e.deleted_at IS NULL AND e.business_date BETWEEN ? AND ? ORDER BY e.id DESC LIMIT 2000`).all(f.from, f.to) as Row[]).map((r) => this.toExpense(r))
+  }
+  listShiftExpenses(shiftId: number): Expense[] {
+    return (this.db.prepare(`SELECT e.*, c.name AS category_name, u.name AS user_name FROM expenses e
+      JOIN expense_categories c ON c.id = e.category_id JOIN users u ON u.id = e.user_id
+      WHERE e.deleted_at IS NULL AND e.shift_id = ? ORDER BY e.id DESC`).all(shiftId) as Row[]).map((r) => this.toExpense(r))
+  }
+  deleteExpense(id: number, actor: User, now = new Date()) {
+    this.requireAdmin(actor)
+    const e = this.getExpense(id)
+    if (!e) throw new PosError('المصروف غير موجود')
+    this.db.prepare('UPDATE expenses SET deleted_at = ?, deleted_by = ? WHERE id = ? AND deleted_at IS NULL').run(localDateTime(now), actor.id, id)
+    this.audit(actor.id, 'expense.delete', { id, amount: e.amount, category: e.categoryName })
+  }
+
+  // ---------- inventory ----------
+  listStockItems(all = false): StockItem[] {
+    return (this.db.prepare(`SELECT i.*, COALESCE((SELECT SUM(CASE WHEN kind = 'in' THEN qty ELSE -qty END) FROM stock_moves m WHERE m.item_id = i.id), 0) AS bal
+      FROM stock_items i ${all ? '' : 'WHERE i.active = 1'} ORDER BY i.sort, i.id`).all() as Row[]).map((r) => {
+      const qty = Math.round(r.bal * 1000) / 1000
+      return { id: r.id, name: r.name, unit: r.unit, minQty: r.min_qty, sort: r.sort, active: !!r.active, qty, low: r.min_qty > 0 && qty < r.min_qty }
+    })
+  }
+  createStockItem(p: { name: string; unit: string; minQty?: number }, actor: User): StockItem {
+    this.requireAdmin(actor)
+    if (!validName(p.name)) throw new PosError('الاسم مطلوب')
+    if (!validName(p.unit) || p.unit.length > 20) throw new PosError('الوحدة مطلوبة')
+    const min = Number(p.minQty ?? 0)
+    if (!Number.isFinite(min) || min < 0 || min > 1e6) throw new PosError('الحد الأدنى غير صحيح')
+    const { m } = this.db.prepare('SELECT COALESCE(MAX(sort), -1) + 1 AS m FROM stock_items').get() as { m: number }
+    const r = this.db.prepare('INSERT INTO stock_items (name, unit, min_qty, sort) VALUES (?, ?, ?, ?)').run(p.name.trim(), p.unit.trim(), min, m)
+    return this.listStockItems(true).find((i) => i.id === Number(r.lastInsertRowid))!
+  }
+  updateStockItem(id: number, p: { name?: string; unit?: string; minQty?: number; active?: boolean }): StockItem {
+    const cur = this.listStockItems(true).find((i) => i.id === id)
+    if (!cur) throw new PosError('الصنف غير موجود')
+    const name = p.name ?? cur.name, unit = p.unit ?? cur.unit, min = Number(p.minQty ?? cur.minQty)
+    if (!validName(name)) throw new PosError('الاسم مطلوب')
+    if (!validName(unit) || unit.length > 20) throw new PosError('الوحدة مطلوبة')
+    if (!Number.isFinite(min) || min < 0 || min > 1e6) throw new PosError('الحد الأدنى غير صحيح')
+    this.db.prepare('UPDATE stock_items SET name = ?, unit = ?, min_qty = ?, active = ? WHERE id = ?').run(name.trim(), unit.trim(), min, (p.active ?? cur.active) ? 1 : 0, id)
+    return this.listStockItems(true).find((i) => i.id === id)!
+  }
+  /** Records stock in/out. Receiving with a cost also books a raw-materials expense, linked both ways. */
+  addStockMove(input: { itemId: number; kind: 'in' | 'out'; qty: number; cost?: number; note?: string }, actor: User, now = new Date()): StockMove {
+    if (input.kind !== 'in' && input.kind !== 'out') throw new PosError('نوع الحركة غير صحيح')
+    const qty = Math.round(Number(input.qty) * 1000) / 1000
+    if (!Number.isFinite(qty) || qty <= 0 || qty > 100000) throw new PosError('الكمية غير صحيحة')
+    const item = this.listStockItems().find((i) => i.id === input.itemId)
+    if (!item) throw new PosError('الصنف غير موجود')
+    const cost = input.kind === 'in' && input.cost ? input.cost : null
+    if (cost !== null && (!Number.isInteger(cost) || cost < 0 || cost > MAX_RECEIVED)) throw new PosError('التكلفة غير صحيحة')
+    const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 200) : null
+    return this.tx(() => {
+      const shift = this.currentShift()
+      const r = this.db.prepare(`INSERT INTO stock_moves (item_id, kind, qty, cost, note, user_id, shift_id, created_at, business_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(item.id, input.kind, qty, cost, note, actor.id, shift?.id ?? null, localDateTime(now), localDate(now))
+      const moveId = Number(r.lastInsertRowid)
+      if (cost) {
+        const cats = this.listExpenseCategories()
+        const catId = (cats.find((c) => c.name === 'خامات') ?? cats.find((c) => c.name === 'أخرى') ?? cats[0])?.id
+        if (!catId) throw new PosError('أضف تصنيف مصروفات أولاً')
+        const e = this.addExpense({ categoryId: catId, amount: cost, note: `استلام ${qty} ${item.unit} ${item.name}`, stockMoveId: moveId }, actor, now)
+        this.db.prepare('UPDATE stock_moves SET expense_id = ? WHERE id = ?').run(e.id, moveId)
+      }
+      this.audit(actor.id, 'stock.move', { moveId, item: item.name, kind: input.kind, qty })
+      return this.listStockMoves({ limit: 1, id: moveId })[0]
+    })
+  }
+  listStockMoves(f: { itemId?: number; limit?: number; id?: number } = {}): StockMove[] {
+    return (this.db.prepare(`SELECT m.*, i.name AS item_name, i.unit, u.name AS user_name FROM stock_moves m
+      JOIN stock_items i ON i.id = m.item_id JOIN users u ON u.id = m.user_id
+      WHERE (? IS NULL OR m.item_id = ?) AND (? IS NULL OR m.id = ?) ORDER BY m.id DESC LIMIT ?`)
+      .all(f.itemId ?? null, f.itemId ?? null, f.id ?? null, f.id ?? null, Math.min(f.limit ?? 200, 1000)) as Row[]).map((r) => ({
+      id: r.id, itemId: r.item_id, itemName: r.item_name, unit: r.unit, kind: r.kind, qty: r.qty, cost: r.cost, note: r.note,
+      userId: r.user_id, userName: r.user_name, createdAt: r.created_at, expenseId: r.expense_id
+    }))
   }
 }
