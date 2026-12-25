@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { MenuEntry, Settings, User } from '@shared/types'
+import { RESET_CONFIRM_WORD, type MenuEntry, type Settings, type User } from '@shared/types'
 import { toInputAmount, toPiasters } from '@shared/pricing'
 import { api, type Menu } from '../api'
-import { Button, Icon, Spinner, Switch, toast } from '../components/ui'
+import { Button, Icon, Modal, Spinner, Switch, toast } from '../components/ui'
 import ReportsPanel from './admin/ReportsPanel'
 import ShiftsPanel from './admin/ShiftsPanel'
 import ExpensesPanel from './admin/ExpensesPanel'
@@ -86,11 +86,11 @@ export default function AdminPage({ user, onClose, initial = 'reports' }: { user
   )
 }
 
-function Card({ title, sub, children, action }: { title: string; sub?: string; children: React.ReactNode; action?: React.ReactNode }) {
+function Card({ title, sub, children, action }: { title: React.ReactNode; sub?: string; children: React.ReactNode; action?: React.ReactNode }) {
   return (
     <section className="bg-surface rounded-2xl border border-line p-5 mb-5">
       <div className="flex items-start gap-3 mb-4">
-        <div className="flex-1"><h3 className="text-xl font-extrabold">{title}</h3>{sub && <p className="text-muted text-sm">{sub}</p>}</div>
+        <div className="flex-1">{typeof title === 'string' ? <h3 className="text-xl font-extrabold">{title}</h3> : title}{sub && <p className="text-muted text-sm">{sub}</p>}</div>
         {action}
       </div>
       {children}
@@ -112,6 +112,7 @@ function SaveBar({ count, busy, onSave, onDiscard }: { count: number; busy: bool
 
 // ======================= menu =======================
 type Table = 'sizes' | 'addons' | 'items'
+type Titles = Pick<Settings, 'addonsTitle' | 'itemsTitle'>
 type Row = { key: string; table: Table; id?: number; name: string; price: string; active: boolean; orig?: MenuEntry }
 
 const toRows = (table: Table, list: MenuEntry[]): Row[] =>
@@ -122,19 +123,26 @@ function MenuSection({ setDirty }: { setDirty: (d: boolean) => void }) {
   const [rows, setRows] = useState<Row[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
+  // section titles shown to the cashier; saved with the same Save bar as the rows
+  const [titles, setTitles] = useState<Titles | null>(null)
+  const [savedTitles, setSavedTitles] = useState<Titles | null>(null)
 
   const load = async () => {
     try {
-      const m: Menu = await api.adminMenu()
+      const [m, st]: [Menu, Settings] = await Promise.all([api.adminMenu(), api.settings()])
       setRows([...toRows('sizes', m.sizes), ...toRows('addons', m.addons), ...toRows('items', m.items)])
+      const t = { addonsTitle: st.addonsTitle, itemsTitle: st.itemsTitle }
+      setTitles(t); setSavedTitles(t)
       setErrors({})
     } catch (e) { toast.error((e as Error).message) }
   }
   useEffect(() => { load() }, [])
 
   const changed = useMemo(() => (rows ?? []).filter((r) => isDirty(r) && (r.orig || r.name.trim() || r.price)), [rows])
-  useEffect(() => { setDirty(changed.length > 0) }, [changed.length, setDirty])
-  if (!rows) return <Spinner />
+  const changedTitles = (Object.keys(titles ?? {}) as (keyof Titles)[]).filter((k) => titles![k] !== savedTitles![k])
+  const changeCount = changed.length + changedTitles.length
+  useEffect(() => { setDirty(changeCount > 0) }, [changeCount, setDirty])
+  if (!rows || !titles) return <Spinner />
 
   const update = (key: string, p: Partial<Row>) => setRows((rs) => rs!.map((r) => (r.key === key ? { ...r, ...p } : r)))
   const addRow = (table: Table) => setRows((rs) => [...rs!, { key: `new-${Date.now()}`, table, name: '', price: '', active: true }])
@@ -143,6 +151,14 @@ function MenuSection({ setDirty }: { setDirty: (d: boolean) => void }) {
   const save = async () => {
     setBusy(true)
     const errs: Record<string, string> = {}
+    if (changedTitles.length) {
+      const patch = Object.fromEntries(changedTitles.map((k) => [k, titles[k]])) as Partial<Titles>
+      if (changedTitles.some((k) => !titles[k].trim())) for (const k of changedTitles) { if (!titles[k].trim()) errs[k] = 'اكتب اسم القسم' }
+      else {
+        try { const st = await api.saveSettings(patch); setSavedTitles({ addonsTitle: st.addonsTitle, itemsTitle: st.itemsTitle }); setTitles({ addonsTitle: st.addonsTitle, itemsTitle: st.itemsTitle }) }
+        catch (e) { for (const k of changedTitles) errs[k] = (e as Error).message }
+      }
+    }
     for (const r of changed) {
       const price = toPiasters(r.price)
       if (!r.name.trim()) { errs[r.key] = 'اكتب الاسم'; continue }
@@ -165,10 +181,19 @@ function MenuSection({ setDirty }: { setDirty: (d: boolean) => void }) {
     }
   }
 
-  const table = (t: Table, title: string, sub: string, canAdd: boolean) => {
+  const table = (t: Table, title: string, sub: string, canAdd: boolean, titleKey?: keyof Titles) => {
     const list = rows.filter((r) => r.table === t)
+    const heading = titleKey ? (
+      <>
+        <input value={titles[titleKey]} maxLength={40} aria-label="اسم القسم" title="اضغط لتغيير اسم القسم كما يظهر للكاشير"
+          onChange={(e) => setTitles((x) => ({ ...x!, [titleKey]: e.target.value }))}
+          className={`text-xl font-extrabold bg-transparent rounded-lg px-2 -mx-2 py-0.5 border-2 border-transparent hover:border-line focus:border-brand outline-none w-full max-w-sm
+            ${titles[titleKey] !== savedTitles![titleKey] ? 'bg-brand-soft/60' : ''}`} />
+        {errors[titleKey] && <div className="text-danger text-sm font-bold">{errors[titleKey]}</div>}
+      </>
+    ) : title
     return (
-      <Card title={title} sub={sub} action={canAdd && <Button variant="ghost" onClick={() => addRow(t)}><span className="flex items-center gap-1"><Icon.plus />إضافة</span></Button>}>
+      <Card title={heading} sub={sub} action={canAdd && <Button variant="ghost" onClick={() => addRow(t)}><span className="flex items-center gap-1"><Icon.plus />إضافة</span></Button>}>
         {list.length === 0 ? <p className="text-muted py-3">لا يوجد شيء بعد — اضغط «إضافة».</p> : (
           <table className="w-full">
             <thead><tr className="text-muted text-right text-sm"><th className="pb-2 font-bold">الاسم</th><th className="pb-2 font-bold w-40">السعر (ج.م)</th><th className="pb-2 font-bold w-24 text-center">متاح للبيع</th><th className="w-10" /></tr></thead>
@@ -204,9 +229,9 @@ function MenuSection({ setDirty }: { setDirty: (d: boolean) => void }) {
   return (
     <>
       {table('sizes', 'أحجام الكشري', 'الأحجام الأربعة الثابتة — غيّر السعر أو أوقف حجماً لا تبيعه.', false)}
-      {table('addons', 'الإضافات', 'تظهر للكاشير بعد اختيار طبق الكشري.', true)}
-      {table('items', 'أصناف أخرى', 'مشروبات، حلويات، أي شيء بسعر ثابت.', true)}
-      <SaveBar count={changed.length} busy={busy} onSave={save} onDiscard={load} />
+      {table('addons', titles.addonsTitle, 'تظهر للكاشير بعد اختيار طبق الكشري. اضغط على العنوان لتغيير اسمه.', true, 'addonsTitle')}
+      {table('items', titles.itemsTitle, 'مشروبات، حلويات، أي شيء بسعر ثابت. اضغط على العنوان لتغيير اسمه.', true, 'itemsTitle')}
+      <SaveBar count={changeCount} busy={busy} onSave={save} onDiscard={load} />
     </>
   )
 }
@@ -455,6 +480,7 @@ function PrinterSection() {
 function BackupSection() {
   const [info, setInfo] = useState<Awaited<ReturnType<typeof api.backupInfo>> | null>(null)
   const [busy, setBusy] = useState(false)
+  const [resetOpen, setResetOpen] = useState(false)
   const load = () => api.backupInfo().then(setInfo).catch((e) => toast.error(e.message))
   useEffect(() => { load() }, [])
   const run = async (fn: () => Promise<unknown>, okText?: string) => {
@@ -488,6 +514,50 @@ function BackupSection() {
       <Card title="استرجاع نسخة" sub="يستبدل كل البيانات الحالية بنسخة قديمة. يحفظ البرنامج نسخة من بياناتك الحالية أولاً.">
         <Button size="lg" variant="danger" disabled={busy} onClick={() => run(api.backupRestore)}>اختيار نسخة للاسترجاع…</Button>
       </Card>
+      <section className="rounded-2xl border-2 border-danger/40 bg-danger-soft/40 p-5 mb-5">
+        <h3 className="text-xl font-extrabold text-danger flex items-center gap-2"><Icon.warn />مسح بيانات التجربة</h3>
+        <p className="mt-1 mb-4">
+          يمسح كل الطلبات والورديات والمصروفات وحركات المخزن وسجل العمليات، لتبدأ بالطلبات الحقيقية من رقم 1.
+          <br /><span className="text-muted">الأسعار والموظفون وإعدادات المحل والطابعات وأصناف المخزن تبقى كما هي. يحفظ البرنامج نسخة احتياطية أولاً.</span>
+        </p>
+        <Button size="lg" variant="danger" disabled={busy} onClick={() => setResetOpen(true)}>مسح كل البيانات…</Button>
+      </section>
+      {resetOpen && <ResetDataDialog onClose={() => setResetOpen(false)} />}
     </>
+  )
+}
+
+function ResetDataDialog({ onClose }: { onClose: () => void }) {
+  const [pin, setPin] = useState('')
+  const [word, setWord] = useState('')
+  const [busy, setBusy] = useState(false)
+  const ready = pin.length === 4 && word.trim() === RESET_CONFIRM_WORD
+  const submit = async () => {
+    if (!ready || busy) return
+    setBusy(true)
+    try {
+      const r = await api.resetData(pin, word.trim())
+      toast.ok(`تم مسح البيانات. النسخة الاحتياطية: ${r.backup}`)
+      // shifts and order numbers changed underneath every screen; reload from scratch (the login session is kept)
+      setTimeout(() => window.location.reload(), 1200)
+    } catch (e) { toast.error((e as Error).message); setPin(''); setBusy(false) }
+  }
+  return (
+    <Modal title="مسح كل البيانات" onClose={busy ? undefined : onClose}>
+      <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); submit() }}>
+        <p className="rounded-xl bg-danger-soft text-danger font-bold px-4 py-3">
+          سيتم مسح كل الطلبات والورديات والمصروفات وحركات المخزن. لا يمكن التراجع إلا باسترجاع النسخة الاحتياطية.
+        </p>
+        <label className="flex flex-col gap-1"><span className="font-bold">رقمك السري</span>
+          <input autoFocus type="password" inputMode="numeric" maxLength={4} value={pin} disabled={busy} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+            className="text-2xl p-3 rounded-xl border-2 border-line focus:border-brand outline-none tabular text-center" dir="ltr" /></label>
+        <label className="flex flex-col gap-1"><span className="font-bold">اكتب «{RESET_CONFIRM_WORD}» للتأكيد</span>
+          <input value={word} maxLength={20} disabled={busy} onChange={(e) => setWord(e.target.value)} className={field} /></label>
+        <div className="flex gap-2">
+          <Button type="submit" variant="danger" size="lg" className="flex-1" disabled={!ready || busy}>{busy ? 'جاري المسح…' : 'مسح كل البيانات'}</Button>
+          <Button type="button" variant="ghost" size="lg" disabled={busy} onClick={onClose}>إلغاء</Button>
+        </div>
+      </form>
+    </Modal>
   )
 }

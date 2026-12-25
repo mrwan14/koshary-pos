@@ -121,3 +121,66 @@ describe('inventory (R14-R17)', () => {
     expect([m.itemName, m.unit, m.userName, m.kind, m.qty, m.note]).toEqual(['رز', 'كجم', 'أحمد', 'in', 1, 'تجربة'])
   })
 })
+
+describe('one shift = one cashier (v0.4.1)', () => {
+  let other: User
+  beforeEach(() => { other = repo.createUser({ name: 'محمود', pin: '2222', role: 'cashier' }) })
+
+  it('S1: nobody can sell inside someone else\'s open shift', () => {
+    repo.openShift(cashier.id, 0)
+    expect(() => sell(1000, other.id)).toThrow(/أحمد/)
+    expect(repo.shiftReport(repo.currentShift()!.id).ordersCount).toBe(0)
+  })
+  it('S1: a cashier cannot pay a drawer expense from someone else\'s shift; the admin still can', () => {
+    repo.openShift(cashier.id, 50000)
+    expect(() => repo.addExpense({ categoryId: cat('أخرى'), amount: 1000 }, other)).toThrow(/أحمد/)
+    expect(() => repo.addStockMove({ itemId: repo.listStockItems()[0].id, kind: 'in', qty: 1, cost: 1000 }, other)).toThrow(/أحمد/)
+    const e = repo.addExpense({ categoryId: cat('أخرى'), amount: 1000, fromDrawer: true }, admin)
+    expect(e.shiftId).toBe(repo.currentShift()!.id)
+  })
+  it('S2: opening a shift while someone else\'s is open points to take-over', () => {
+    repo.openShift(cashier.id, 0)
+    expect(() => repo.openShift(other.id, 0)).toThrow(/استلام/)
+  })
+  it('S3: take-over closes the old shift with the count and opens a new one with the same amount', () => {
+    repo.openShift(cashier.id, 50000, at('2026-12-13T08:00:00'))
+    sell(20000, cashier.id, '2026-12-13T09:00:00')
+    const mine = repo.handoverShift(other.id, 69000, at('2026-12-13T15:00:00'))
+    expect([mine.userId, mine.openingCash, mine.openedAt]).toEqual([other.id, 69000, '2026-12-13 15:00:00'])
+    const [now, old] = repo.listShifts({ from: '2026-12-13', to: '2026-12-13' })
+    expect(now.shiftId).toBe(mine.id)
+    expect([old.closedAt, old.closedBy, old.closedById, old.countedCash, old.difference]).toEqual(['2026-12-13 15:00:00', 'محمود', other.id, 69000, -1000])
+    sell(5000, other.id, '2026-12-13T16:00:00')
+    expect(repo.shiftReport(mine.id).revenue).toBe(5000)
+    expect(repo.shiftReport(old.shiftId).revenue).toBe(20000)
+  })
+  it('S3: take-over needs someone else\'s open shift and a valid amount, and is all-or-nothing', () => {
+    expect(() => repo.handoverShift(other.id, 0)).toThrow(/لا توجد وردية/)
+    repo.openShift(cashier.id, 0)
+    expect(() => repo.handoverShift(cashier.id, 0)).toThrow(/ورديتك/)
+    expect(() => repo.handoverShift(other.id, -5)).toThrow(PosError)
+    expect(repo.currentShift()!.userId).toBe(cashier.id)
+  })
+  it('S1: only the owner can close a shift (others take it over instead)', () => {
+    repo.openShift(cashier.id, 0)
+    expect(() => repo.closeShift(other.id, 0)).toThrow(/أحمد/)
+    expect(repo.currentShift()!.userId).toBe(cashier.id)
+  })
+  it('S4: hasOwnOpenShift is true only for the owner of the open shift', () => {
+    repo.openShift(cashier.id, 0)
+    expect([repo.hasOwnOpenShift(cashier.id), repo.hasOwnOpenShift(other.id)]).toEqual([true, false])
+    repo.closeShift(cashier.id, 0)
+    expect(repo.hasOwnOpenShift(cashier.id)).toBe(false)
+  })
+  it('S5: the report credits each sale to whoever made it, so old mixed shifts read correctly', () => {
+    repo.openShift(cashier.id, 0, at('2026-12-13T08:00:00'))
+    sell(1000, cashier.id); const o = sell(3000, cashier.id)
+    repo.db.prepare('UPDATE orders SET user_id = ? WHERE id = ?').run(other.id, o.id) // data saved before v0.4.1
+    const z = repo.shiftReport(repo.currentShift()!.id)
+    expect(z.cashiers).toEqual([
+      { userId: other.id, name: 'محمود', orders: 1, revenue: 3000 },
+      { userId: cashier.id, name: 'أحمد', orders: 1, revenue: 1000 }
+    ])
+    expect(repo.listShifts({ from: '2026-12-13', to: '2026-12-13', userId: other.id }).map((s) => s.shiftId)).toEqual([z.shiftId])
+  })
+})

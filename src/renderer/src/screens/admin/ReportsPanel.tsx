@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ORDER_TYPE_LABEL, type OrderType, type SalesReport } from '@shared/types'
+import { DEFAULT_SETTINGS, ORDER_TYPE_LABEL, type OrderType, type SalesReport, type Settings } from '@shared/types'
 import { api } from '../../api'
 import { Button, Spinner, toast } from '../../components/ui'
 import { BarChart, RankList } from '../../components/charts'
@@ -16,6 +16,8 @@ export default function ReportsPanel() {
   const [loading, setLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [asTable, setAsTable] = useState(false)
+  const [titles, setTitles] = useState<Pick<Settings, 'addonsTitle' | 'itemsTitle'>>(DEFAULT_SETTINGS)
+  useEffect(() => { api.settings().then(setTitles).catch(() => {}) }, [])
   const t = type === 'all' ? null : type
 
   const load = useCallback(async () => {
@@ -101,8 +103,8 @@ export default function ReportsPanel() {
                   </Panel>
                 )}
                 <Panel title="الأحجام الأكثر مبيعاً"><RankList rows={report.sizes} money={money} /></Panel>
-                <Panel title="الإضافات الأكثر طلباً"><RankList rows={report.addons} money={money} /></Panel>
-                {report.items.length > 0 && <Panel title="أصناف أخرى"><RankList rows={report.items} money={money} /></Panel>}
+                <Panel title={`${titles.addonsTitle} — الأكثر طلباً`}><RankList rows={report.addons} money={money} /></Panel>
+                {report.items.length > 0 && <Panel title={titles.itemsTitle}><RankList rows={report.items} money={money} /></Panel>}
               </div>
             </>
           )}

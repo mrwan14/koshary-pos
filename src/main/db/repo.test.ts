@@ -224,4 +224,42 @@ describe('delivery and kitchen note (v0.4)', () => {
     expect(() => repo.setSettings({ deliveryFee: -1 })).toThrow(PosError)
     expect(() => repo.setSettings({ deliveryFee: 1.5 })).toThrow(PosError)
   })
+
+  it('menu category titles default to the stock names and can be renamed (trimmed)', () => {
+    expect(repo.getSettings()).toMatchObject({ addonsTitle: 'الإضافات', itemsTitle: 'أصناف أخرى' })
+    expect(repo.setSettings({ addonsTitle: '  إضافات الطبق  ', itemsTitle: 'مشروبات' })).toMatchObject({ addonsTitle: 'إضافات الطبق', itemsTitle: 'مشروبات' })
+  })
+
+  it('rejects an empty or over-long menu category title', () => {
+    expect(() => repo.setSettings({ addonsTitle: '   ' })).toThrow(PosError)
+    expect(() => repo.setSettings({ itemsTitle: 'x'.repeat(41) })).toThrow(PosError)
+    expect(() => repo.setSettings({ itemsTitle: 5 as unknown as string })).toThrow(PosError)
+  })
+})
+
+describe('resetData (clear test data)', () => {
+  const count = (t: string) => (repo.db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n
+
+  it('removes orders, shifts, expenses, stock moves and audit, keeps menu, users, settings and definitions', () => {
+    const admin = repo.verifyPin('0000')!
+    repo.createUser({ name: 'سعيد', pin: '2222', role: 'cashier' })
+    repo.setSettings({ shopName: 'كشري التجربة' })
+    repo.openShift(admin.id, 10000)
+    repo.createOrder({ clientRef: 'r1', userId: admin.id, type: 'takeaway', lines: [largeOnions()], received: 20000 })
+    repo.addExpense({ categoryId: repo.listExpenseCategories()[0].id, amount: 500, fromDrawer: true }, admin)
+    repo.addStockMove({ itemId: repo.listStockItems()[0].id, kind: 'in', qty: 5, cost: 1000 }, admin)
+    const before = { sizes: count('sizes'), addons: count('addons'), items: count('items'), users: count('users'), cats: count('expense_categories'), stock: count('stock_items') }
+
+    repo.resetData(admin.id)
+
+    for (const t of ['orders', 'order_lines', 'order_line_addons', 'shifts', 'expenses', 'stock_moves']) expect(count(t), t).toBe(0)
+    expect({ sizes: count('sizes'), addons: count('addons'), items: count('items'), users: count('users'), cats: count('expense_categories'), stock: count('stock_items') }).toEqual(before)
+    expect(repo.getSettings().shopName).toBe('كشري التجربة')
+    expect(repo.listStockItems().every((i) => i.qty === 0)).toBe(true)
+    expect(repo.currentShift()).toBeNull()
+    expect(repo.nextDailyNo()).toBe(1)
+    const log = repo.db.prepare('SELECT user_id, action FROM audit_log').all()
+    expect(log).toEqual([{ user_id: admin.id, action: 'data.reset' }])
+    expect(repo.db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  })
 })

@@ -5,15 +5,26 @@ const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '
 const money = (p: number) => esc(formatAmount(p))
 const SAFE_LOGO = /^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/
 
+/**
+ * Thermal heads can't print the full paper width: 80mm rolls print 72mm (576 dots @203dpi),
+ * 58mm rolls print 48mm (384 dots). The driver starts that area at its own origin, so laying out
+ * at full paper width pushes content right and clips it. Lay out at the printable width and pin
+ * the body left: in an RTL document a narrower block would otherwise hug the right edge.
+ */
+const PRINTABLE_MM = { 80: 72, 58: 48 } as const
+const sheetCss = (w: 80 | 58) =>
+  `@page { margin: 0; size: ${w}mm auto; }
+  * { box-sizing: border-box; }
+  html { margin: 0; padding: 0; }
+  body { margin: 0 auto 0 0; width: ${PRINTABLE_MM[w]}mm; padding: 2mm 1.5mm 6mm; overflow-wrap: anywhere;`
+
 function page(s: Settings, body: string): string {
   const w = s.paperWidth === 58 ? 58 : 80
   const logo = SAFE_LOGO.test(s.logo) ? `<img class="logo" src="${s.logo}" alt="">` : ''
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <style>
-  @page { margin: 0; size: ${w}mm auto; }
-  * { box-sizing: border-box; }
-  body { margin: 0; width: ${w}mm; padding: 2mm 3mm 6mm; font-family: Tahoma, 'Segoe UI', Arial, sans-serif; font-size: ${w === 58 ? 11 : 13}px; color: #000; font-weight: 600; }
+  ${sheetCss(w)} font-family: Tahoma, 'Segoe UI', Arial, sans-serif; font-size: ${w === 58 ? 11 : 13}px; color: #000; font-weight: 600; }
   .c { text-align: center; } .logo { display: block; margin: 0 auto 2mm; max-width: 60%; max-height: 22mm; filter: grayscale(1) contrast(1.4); }
   h1 { font-size: 1.5em; margin: 0 0 1mm; text-align: center; } .muted { font-size: .9em; text-align: center; }
   .no { font-size: 2.4em; font-weight: 900; text-align: center; margin: 2mm 0 1mm; }
@@ -49,12 +60,13 @@ ${row('الإجمالي', `${money(o.total)} ج.م`, 'big')}${row('المدفو�
 
 export function zReportHtml(z: ZReport, s: Settings): string {
   const body = `<hr><div class="no" style="font-size:1.6em">تقرير إغلاق وردية</div>
-<table>${row('الوردية', `#${z.shiftId}`)}${row('فتحها', esc(z.openedBy))}${row('من', esc(z.openedAt))}${row('إلى', esc(z.closedAt ?? '-'))}</table><hr>
+<table>${row('الوردية', `#${z.shiftId}`)}${row('فتحها', esc(z.openedBy))}${row('من', esc(z.openedAt))}${row('إلى', esc(z.closedAt ?? '-'))}${z.closedBy ? row('أغلقها', esc(z.closedBy)) : ''}</table><hr>
 <table>${row('عدد الطلبات', String(z.ordersCount))}${row('المبيعات', money(z.revenue))}
 ${row('طلبات ملغاة', `${z.cancelledCount} (${money(z.cancelledTotal)})`)}${z.drawerExpenses ? row('مصروفات من الدرج', money(z.drawerExpenses)) : ''}</table><hr>
 <table>${row('نقدية البداية', money(z.openingCash))}${row('النقدية المتوقعة', money(z.expectedCash), 'big')}
 ${row('النقدية الفعلية', z.countedCash == null ? '-' : money(z.countedCash))}
-${row('الفرق', z.difference == null ? '-' : money(z.difference), 'big')}</table>`
+${row('الفرق', z.difference == null ? '-' : money(z.difference), 'big')}</table>
+${z.cashiers.length > 1 ? `<hr><div>مبيعات كل كاشير</div><table>${z.cashiers.map((c) => row(`${esc(c.name)} (${c.orders})`, money(c.revenue))).join('')}</table>` : ''}`
   return page(s, body)
 }
 
@@ -85,9 +97,7 @@ export function kitchenHtml(o: Order, s: Settings): string {
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <style>
-  @page { margin: 0; size: ${w}mm auto; }
-  * { box-sizing: border-box; }
-  body { margin: 0; width: ${w}mm; padding: 2mm 3mm 6mm; font-family: Tahoma, 'Segoe UI', Arial, sans-serif; color: #000; font-weight: 700; font-size: ${w === 58 ? 14 : 17}px; }
+  ${sheetCss(w)} font-family: Tahoma, 'Segoe UI', Arial, sans-serif; color: #000; font-weight: 700; font-size: ${w === 58 ? 14 : 17}px; }
   .head { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid #000; padding-bottom: 1mm; }
   .no { font-size: 2.2em; font-weight: 900; }
   .type { font-size: 1.3em; font-weight: 900; border: 2px solid #000; padding: 0 2mm; }

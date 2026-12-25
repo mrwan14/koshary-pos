@@ -32,8 +32,33 @@ describe('buildWorkbook', () => {
     expect(rows).toContainEqual(['نوع الطلب', 'الكل'])
     expect(wb.getWorksheet('المصروفات')!.getRow(2).getCell(4).value).toBe(25)
     expect(wb.getWorksheet('الورديات')!.rowCount).toBe(2)
+    expect(wb.getWorksheet('الورديات')!.getRow(1).values).toEqual(expect.arrayContaining(['أغلقها', 'باع فيها']))
     const orders = wb.getWorksheet('الطلبات')!
     expect(orders.rowCount).toBe(2)
     expect(orders.getRow(2).getCell(1).value).toBe(1) // daily number
+  })
+
+  const emptyBook = async (titles: { addonsTitle: string; itemsTitle: string }) => {
+    const repo = new Repo(openDb(new DatabaseSync(':memory:')))
+    const range = { from: '2026-11-21', to: '2026-11-21' }
+    const buf = await buildWorkbook(salesReport(repo.db, range), [], { expenses: [], shifts: [], titles })
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(buf as any)
+    return wb.worksheets.map((w) => w.name)
+  }
+
+  it('names the addons and items sheets after the admin-renamed section titles', async () => {
+    const names = await emptyBook({ addonsTitle: 'إضافات الطبق', itemsTitle: 'مشروبات' })
+    expect(names.slice(3, 5)).toEqual(['إضافات الطبق', 'مشروبات'])
+  })
+
+  it('makes renamed titles safe as Excel sheet names', async () => {
+    // forbidden characters stripped, cut to 31 chars
+    expect((await emptyBook({ addonsTitle: 'حلو/حادق: [جديد]?', itemsTitle: 'ص'.repeat(40) })).slice(3, 5))
+      .toEqual(['حلوحادق جديد', 'ص'.repeat(31)])
+    // nothing usable left, or clashes with another sheet → stock name
+    expect((await emptyBook({ addonsTitle: '***', itemsTitle: 'الطلبات' })).slice(3, 5)).toEqual(['الإضافات', 'أصناف أخرى'])
+    // both renamed to the same thing → second one falls back
+    expect((await emptyBook({ addonsTitle: 'مشروبات', itemsTitle: 'مشروبات' })).slice(3, 5)).toEqual(['مشروبات', 'أصناف أخرى'])
   })
 })

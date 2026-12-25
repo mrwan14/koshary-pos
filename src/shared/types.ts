@@ -17,7 +17,9 @@ export interface ZReport {
   openingCash: Piasters; ordersCount: number; revenue: Piasters
   cancelledCount: number; cancelledTotal: Piasters
   expectedCash: Piasters; countedCash: Piasters | null; difference: Piasters | null
-  drawerExpenses: Piasters; userId: number; closedBy: string | null
+  drawerExpenses: Piasters; userId: number; closedBy: string | null; closedById: number | null
+  /** Paid sales per user who made them, biggest first. */
+  cashiers: { userId: number; name: string; orders: number; revenue: Piasters }[]
 }
 
 export interface ExpenseCategory { id: number; name: string; sort: number; active: boolean }
@@ -55,12 +57,18 @@ export interface Settings {
   taxPct: number; servicePct: number
   printerName: string; paperWidth: 80 | 58; logo: string; backupDir: string
   deliveryFee: Piasters; kitchenTicket: boolean; kitchenPrinterName: string
+  /** admin-editable section titles for the addons and other-items menus */
+  addonsTitle: string; itemsTitle: string
 }
+
+/** Word the admin types to confirm clearing all test data. */
+export const RESET_CONFIRM_WORD = 'مسح'
 
 export const DEFAULT_SETTINGS: Settings = {
   shopName: 'كشري', address: '', phone: '', footer: 'شكراً لزيارتكم',
   taxPct: 0, servicePct: 0, printerName: '', paperWidth: 80, logo: '', backupDir: '',
-  deliveryFee: 0, kitchenTicket: true, kitchenPrinterName: ''
+  deliveryFee: 0, kitchenTicket: true, kitchenPrinterName: '',
+  addonsTitle: 'الإضافات', itemsTitle: 'أصناف أخرى'
 }
 
 export interface SalesRow { name: string; qty: number; revenue: Piasters }

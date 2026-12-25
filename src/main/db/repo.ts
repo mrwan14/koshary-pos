@@ -50,6 +50,20 @@ export class Repo {
       .run(userId, action, details === undefined ? null : JSON.stringify(details))
   }
 
+  /**
+   * Clears transactional data (orders, shifts, expenses, stock moves, audit log) so a shop can go
+   * live after testing. Menu, users, settings, expense categories and stock items are kept.
+   * Order is child-first so foreign keys hold at every step.
+   */
+  resetData(actorId: number, details?: unknown) {
+    this.tx(() => {
+      for (const t of ['order_line_addons', 'order_lines', 'orders', 'stock_moves', 'expenses', 'shifts', 'audit_log']) {
+        this.db.exec(`DELETE FROM ${t}`)
+      }
+      this.audit(actorId, 'data.reset', details)
+    })
+  }
+
   // ---------- menu ----------
   private listMenu(table: MenuTable, includeInactive: boolean): MenuEntry[] {
     const where = includeInactive ? '' : 'WHERE active = 1'
@@ -162,6 +176,11 @@ export class Repo {
     if (p.deliveryFee !== undefined && !validPrice(p.deliveryFee)) throw new PosError('رسوم التوصيل غير صحيحة')
     if (p.kitchenTicket !== undefined && typeof p.kitchenTicket !== 'boolean') throw new PosError('إعداد غير صحيح')
     if (p.kitchenPrinterName !== undefined && (typeof p.kitchenPrinterName !== 'string' || p.kitchenPrinterName.length > 200)) throw new PosError('اسم الطابعة غير صحيح')
+    for (const k of ['addonsTitle', 'itemsTitle'] as const) {
+      if (p[k] === undefined) continue
+      if (typeof p[k] !== 'string' || !p[k]!.trim() || p[k]!.trim().length > 40) throw new PosError('اسم القسم مطلوب (حتى 40 حرفاً)')
+      p = { ...p, [k]: p[k]!.trim() }
+    }
     const stmt = this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     for (const k of allowed) if (p[k] !== undefined) stmt.run(k, JSON.stringify(p[k]))
     return this.getSettings()
@@ -175,13 +194,42 @@ export class Repo {
     const r = this.db.prepare('SELECT s.*, u.name AS user_name FROM shifts s JOIN users u ON u.id = s.user_id WHERE s.closed_at IS NULL ORDER BY s.id DESC LIMIT 1').get() as Row | undefined
     return r ? this.toShift(r) : null
   }
+  /** The open shift, but only if it belongs to `userId`; throws a message naming its owner otherwise. */
+  private ownShift(userId: number): Shift {
+    const shift = this.currentShift()
+    if (!shift) throw new PosError('افتح الوردية أولاً')
+    if (shift.userId !== userId) throw new PosError(`الوردية المفتوحة باسم ${shift.userName}، سجّل الدخول من جديد واستلمها بعد عدّ الدرج`)
+    return shift
+  }
+  hasOwnOpenShift(userId: number): boolean {
+    return this.currentShift()?.userId === userId
+  }
   openShift(userId: number, openingCash: number, now = new Date()): Shift {
     if (!validPrice(openingCash)) throw new PosError('مبلغ البداية غير صحيح')
     return this.tx(() => {
-      if (this.currentShift()) throw new PosError('توجد وردية مفتوحة بالفعل')
+      const cur = this.currentShift()
+      if (cur) throw new PosError(cur.userId === userId ? 'ورديتك مفتوحة بالفعل' : `وردية ${cur.userName} مفتوحة، عُدّ الدرج لاستلامها`)
       this.db.prepare('INSERT INTO shifts (user_id, opened_at, opening_cash) VALUES (?, ?, ?)').run(userId, localDateTime(now), openingCash)
       this.audit(userId, 'shift.open', { openingCash })
       return this.currentShift()!
+    })
+  }
+  /**
+   * Take over someone else's open shift: the counted cash closes theirs (closed_by = taker)
+   * and opens the taker's shift with the same amount, in one transaction.
+   */
+  handoverShift(userId: number, countedCash: number, now = new Date()): Shift {
+    if (!validPrice(countedCash)) throw new PosError('المبلغ غير صحيح')
+    return this.tx(() => {
+      const cur = this.currentShift()
+      if (!cur) throw new PosError('لا توجد وردية مفتوحة لاستلامها')
+      if (cur.userId === userId) throw new PosError('هذه ورديتك، لا تحتاج استلامها')
+      const at = localDateTime(now)
+      this.db.prepare('UPDATE shifts SET closed_at = ?, closed_by = ?, counted_cash = ? WHERE id = ?').run(at, userId, countedCash, cur.id)
+      this.db.prepare('INSERT INTO shifts (user_id, opened_at, opening_cash) VALUES (?, ?, ?)').run(userId, at, countedCash)
+      const mine = this.currentShift()!
+      this.audit(userId, 'shift.handover', { fromShiftId: cur.id, fromUserId: cur.userId, toShiftId: mine.id, countedCash })
+      return mine
     })
   }
   shiftReport(shiftId: number): ZReport {
@@ -197,26 +245,33 @@ export class Repo {
       FROM orders WHERE shift_id = ?`).get(shiftId) as Row
     const { d } = this.db.prepare('SELECT COALESCE(SUM(amount), 0) AS d FROM expenses WHERE shift_id = ? AND from_drawer = 1 AND deleted_at IS NULL').get(shiftId) as { d: number }
     const expectedCash = s.opening_cash + agg.paid_total - d
+    // who actually sold: shifts saved before v0.4.1 may hold other users' orders
+    const cashiers = (this.db.prepare(`SELECT o.user_id, u.name, COUNT(*) AS n, SUM(o.total) AS revenue FROM orders o JOIN users u ON u.id = o.user_id
+      WHERE o.shift_id = ? AND o.status = 'paid' GROUP BY o.user_id ORDER BY revenue DESC, o.user_id`).all(shiftId) as Row[])
+      .map((r) => ({ userId: r.user_id as number, name: r.name as string, orders: r.n as number, revenue: r.revenue as number }))
     return {
       shiftId, openedAt: s.opened_at, closedAt: s.closed_at, openedBy: s.user_name, userId: s.user_id, closedBy: s.closed_by_name ?? null,
+      closedById: s.closed_by ?? null, cashiers,
       openingCash: s.opening_cash, ordersCount: agg.paid_n, revenue: agg.paid_total,
       cancelledCount: agg.c_n, cancelledTotal: agg.c_total, drawerExpenses: d, expectedCash,
       countedCash: s.counted_cash, difference: s.counted_cash == null ? null : s.counted_cash - expectedCash
     }
   }
 
-  /** Shifts opened in the date range (by local date), newest first. */
+  /** Shifts opened in the date range (by local date), newest first. `userId` matches the opener or anyone who sold in it. */
   listShifts(f: { from: string; to: string; userId?: number }): ZReport[] {
-    const rows = this.db.prepare(`SELECT id FROM shifts WHERE substr(opened_at, 1, 10) BETWEEN ? AND ?
-      AND (? IS NULL OR user_id = ?) ORDER BY id DESC LIMIT 500`).all(f.from, f.to, f.userId ?? null, f.userId ?? null) as Row[]
+    const u = f.userId ?? null
+    const rows = this.db.prepare(`SELECT id FROM shifts s WHERE substr(opened_at, 1, 10) BETWEEN ? AND ?
+      AND (? IS NULL OR s.user_id = ? OR EXISTS (SELECT 1 FROM orders o WHERE o.shift_id = s.id AND o.user_id = ?))
+      ORDER BY id DESC LIMIT 500`).all(f.from, f.to, u, u, u) as Row[]
     return rows.map((r) => this.shiftReport(r.id))
   }
 
   closeShift(userId: number, countedCash: number, now = new Date()): ZReport {
     if (!validPrice(countedCash)) throw new PosError('المبلغ غير صحيح')
     return this.tx(() => {
-      const cur = this.currentShift()
-      if (!cur) throw new PosError('لا توجد وردية مفتوحة')
+      if (!this.currentShift()) throw new PosError('لا توجد وردية مفتوحة')
+      const cur = this.ownShift(userId)
       this.db.prepare('UPDATE shifts SET closed_at = ?, closed_by = ?, counted_cash = ? WHERE id = ?').run(localDateTime(now), userId, countedCash, cur.id)
       this.audit(userId, 'shift.close', { shiftId: cur.id, countedCash })
       return this.shiftReport(cur.id)
@@ -269,8 +324,7 @@ export class Repo {
     }
 
     return this.tx(() => {
-      const shift = this.currentShift()
-      if (!shift) throw new PosError('افتح الوردية أولاً')
+      const shift = this.ownShift(input.userId)
       const lines = this.priceLines(input.lines)
       const s = this.getSettings()
       const t = computeTotals(lines, { taxPct: s.taxPct, servicePct: s.servicePct }, { type: input.type, deliveryFee: s.deliveryFee })
@@ -375,7 +429,8 @@ export class Repo {
     if (!cat) throw new PosError('اختر تصنيف المصروف')
     const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 200) : null
     const fromDrawer = actor.role === 'cashier' ? true : !!input.fromDrawer
-    const shift = this.currentShift()
+    // a cashier only pays from their own shift's drawer; the admin may take from whoever's drawer is open
+    const shift = fromDrawer && actor.role === 'cashier' ? this.ownShift(actor.id) : this.currentShift()
     if (fromDrawer && !shift) throw new PosError('افتح الوردية أولاً لصرف مبلغ من الدرج')
     const r = this.db.prepare(`INSERT INTO expenses (business_date, created_at, category_id, amount, note, user_id, shift_id, from_drawer, stock_move_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(localDate(now), localDateTime(now), cat.id, input.amount, note, actor.id, fromDrawer ? shift!.id : null, fromDrawer ? 1 : 0, input.stockMoveId ?? null)

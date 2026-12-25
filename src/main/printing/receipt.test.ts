@@ -41,11 +41,20 @@ describe('receiptHtml', () => {
 
 describe('zReportHtml', () => {
   it('shows expected, counted and difference', () => {
-    const z: ZReport = { shiftId: 3, openedAt: 'a', closedAt: 'b', openedBy: 'أحمد', openingCash: 50000, ordersCount: 2, revenue: 120000, cancelledCount: 0, cancelledTotal: 0, expectedCash: 170000, countedCash: 169000, difference: -1000, drawerExpenses: 0, userId: 1, closedBy: null }
+    const z: ZReport = { shiftId: 3, openedAt: 'a', closedAt: 'b', openedBy: 'أحمد', openingCash: 50000, ordersCount: 2, revenue: 120000, cancelledCount: 0, cancelledTotal: 0, expectedCash: 170000, countedCash: 169000, difference: -1000, drawerExpenses: 0, userId: 1, closedBy: null, closedById: null, cashiers: [] }
     const h = zReportHtml(z, DEFAULT_SETTINGS)
     expect(h).toContain('1,700')
     expect(h).toContain('1,690')
     expect(h).toContain('-10')
+  })
+  it('shows who closed (took over) the shift and who sold in a mixed shift', () => {
+    const base = { shiftId: 3, openedAt: 'a', closedAt: 'b', openedBy: 'أحمد', openingCash: 0, ordersCount: 2, revenue: 4000, cancelledCount: 0, cancelledTotal: 0, expectedCash: 4000, countedCash: 4000, difference: 0, drawerExpenses: 0, userId: 1 }
+    const solo = zReportHtml({ ...base, closedBy: 'أحمد', closedById: 1, cashiers: [{ userId: 1, name: 'أحمد', orders: 2, revenue: 4000 }] }, DEFAULT_SETTINGS)
+    expect(solo).toContain('أغلقها')
+    expect(solo).not.toContain('مبيعات كل كاشير')
+    const mixed = zReportHtml({ ...base, closedBy: 'محمود', closedById: 2, cashiers: [{ userId: 2, name: 'محمود', orders: 1, revenue: 3000 }, { userId: 1, name: 'أحمد', orders: 1, revenue: 1000 }] }, DEFAULT_SETTINGS)
+    expect(mixed).toContain('مبيعات كل كاشير')
+    expect(mixed).toMatch(/محمود[\s\S]*30/)
   })
 })
 
@@ -85,5 +94,22 @@ describe('delivery receipt and kitchen ticket (v0.4)', () => {
   })
   it('escapes the note', () => {
     expect(kitchenHtml({ ...delivery, note: '<b>x</b>' }, DEFAULT_SETTINGS)).not.toContain('<b>x</b>')
+  })
+})
+
+describe('printable width (80mm content was shifted right and clipped)', () => {
+  // Thermal heads print 72mm of 80mm paper and 48mm of 58mm paper, starting at the driver's origin.
+  const all = (w: 80 | 58) => {
+    const s = { ...DEFAULT_SETTINGS, paperWidth: w }
+    const z: ZReport = { shiftId: 1, openedAt: 'a', closedAt: 'b', openedBy: 'x', openingCash: 0, ordersCount: 0, revenue: 0, cancelledCount: 0, cancelledTotal: 0, expectedCash: 0, countedCash: 0, difference: 0, drawerExpenses: 0, userId: 1, closedBy: null, closedById: null, cashiers: [] }
+    return [receiptHtml(order, s), kitchenHtml(order, s), zReportHtml(z, s)]
+  }
+  it.each([[80, 72], [58, 48]] as const)('%imm paper lays content out at %imm, pinned left despite RTL', (paper, printable) => {
+    for (const h of all(paper)) {
+      const body = h.match(/\bbody \{([^}]*)\}/)![1]
+      expect(body).toContain(`width: ${printable}mm`)
+      expect(body).not.toContain(`width: ${paper}mm`)
+      expect(body).toMatch(/margin: 0 auto 0 0/)
+    }
   })
 })

@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs'
-import { ORDER_TYPE_LABEL, type Expense, type Order, type OrderType, type SalesReport, type ZReport } from '../shared/types'
+import { DEFAULT_SETTINGS, ORDER_TYPE_LABEL, type Expense, type Settings, type Order, type OrderType, type SalesReport, type ZReport } from '../shared/types'
 
 const egp = (p: number) => Math.round(p) / 100
 const HOURS = (h: number) => `${String(h).padStart(2, '0')}:00`
@@ -14,7 +14,16 @@ function sheet(wb: ExcelJS.Workbook, name: string, headers: string[], rows: (str
   return ws
 }
 
-export async function buildWorkbook(r: SalesReport, orders: Order[], extra: { expenses: Expense[]; shifts: ZReport[]; type?: OrderType | null } = { expenses: [], shifts: [] }): Promise<Buffer> {
+const FIXED_SHEETS = ['ملخص', 'حسب اليوم', 'الأحجام', 'حسب الساعة', 'الكاشير', 'الطلبات', 'المصروفات', 'الورديات']
+
+/** An admin-written title as an Excel sheet name: no : \ / ? * [ ], no edge apostrophes, ≤31 chars,
+ *  and unique; otherwise the stock name. */
+function sheetName(title: string | undefined, fallback: string, taken: string[]): string {
+  const n = (title ?? '').replace(/[:\\/?*[\]]/g, '').replace(/\s+/g, ' ').trim().replace(/^'+|'+$/g, '').slice(0, 31).trim()
+  return n && !taken.some((t) => t.toLowerCase() === n.toLowerCase()) ? n : fallback
+}
+
+export async function buildWorkbook(r: SalesReport, orders: Order[], extra: { expenses: Expense[]; shifts: ZReport[]; type?: OrderType | null; titles?: Pick<Settings, 'addonsTitle' | 'itemsTitle'> } = { expenses: [], shifts: [] }): Promise<Buffer> {
   const wb = new ExcelJS.Workbook()
   wb.creator = 'Koshary POS'
   wb.created = new Date()
@@ -35,8 +44,10 @@ export async function buildWorkbook(r: SalesReport, orders: Order[], extra: { ex
   const rowsOf = (list: { name: string; qty: number; revenue: number }[]) => list.map((x) => [x.name, x.qty, egp(x.revenue)])
   sheet(wb, 'حسب اليوم', ['التاريخ', 'عدد الطلبات', 'المبيعات (ج.م)'], r.byDay.map((d) => [d.date, d.orders, egp(d.revenue)]))
   sheet(wb, 'الأحجام', ['الحجم', 'الكمية', 'المبيعات (ج.م)'], rowsOf(r.sizes))
-  sheet(wb, 'الإضافات', ['الإضافة', 'الكمية', 'المبيعات (ج.م)'], rowsOf(r.addons))
-  sheet(wb, 'أصناف أخرى', ['الصنف', 'الكمية', 'المبيعات (ج.م)'], rowsOf(r.items))
+  const addonsSheet = sheetName(extra.titles?.addonsTitle, DEFAULT_SETTINGS.addonsTitle, [...FIXED_SHEETS, DEFAULT_SETTINGS.itemsTitle])
+  const itemsSheet = sheetName(extra.titles?.itemsTitle, DEFAULT_SETTINGS.itemsTitle, [...FIXED_SHEETS, addonsSheet])
+  sheet(wb, addonsSheet, ['الإضافة', 'الكمية', 'المبيعات (ج.م)'], rowsOf(r.addons))
+  sheet(wb, itemsSheet, ['الصنف', 'الكمية', 'المبيعات (ج.م)'], rowsOf(r.items))
   sheet(wb, 'حسب الساعة', ['الساعة', 'عدد الطلبات', 'المبيعات (ج.م)'], r.byHour.filter((h) => h.orders).map((h) => [HOURS(h.hour), h.orders, egp(h.revenue)]))
   sheet(wb, 'الكاشير', ['الكاشير', 'عدد الطلبات', 'المبيعات (ج.م)'], r.cashiers.map((c) => [c.name, c.orders, egp(c.revenue)]))
   sheet(wb, 'الطلبات',
@@ -50,9 +61,10 @@ export async function buildWorkbook(r: SalesReport, orders: Order[], extra: { ex
 
   sheet(wb, 'المصروفات', ['التاريخ', 'التصنيف', 'ملاحظة', 'المبلغ (ج.م)', 'من الدرج', 'بواسطة'],
     extra.expenses.map((e) => [e.createdAt, e.categoryName, e.note ?? '', egp(e.amount), e.fromDrawer ? 'نعم' : 'لا', e.userName]), [20, 16, 36, 14, 10, 14])
-  sheet(wb, 'الورديات', ['الوردية', 'الكاشير', 'من', 'إلى', 'بداية الدرج', 'الطلبات', 'المبيعات', 'مصروفات الدرج', 'المتوقع', 'الفعلي', 'الفرق'],
-    extra.shifts.map((z) => [z.shiftId, z.openedBy, z.openedAt, z.closedAt ?? 'مفتوحة', egp(z.openingCash), z.ordersCount, egp(z.revenue),
-      egp(z.drawerExpenses), egp(z.expectedCash), z.countedCash == null ? '' : egp(z.countedCash), z.difference == null ? '' : egp(z.difference)]))
+  sheet(wb, 'الورديات', ['الوردية', 'الكاشير', 'من', 'إلى', 'أغلقها', 'بداية الدرج', 'الطلبات', 'المبيعات', 'مصروفات الدرج', 'المتوقع', 'الفعلي', 'الفرق', 'باع فيها'],
+    extra.shifts.map((z) => [z.shiftId, z.openedBy, z.openedAt, z.closedAt ?? 'مفتوحة', z.closedBy ?? '', egp(z.openingCash), z.ordersCount, egp(z.revenue),
+      egp(z.drawerExpenses), egp(z.expectedCash), z.countedCash == null ? '' : egp(z.countedCash), z.difference == null ? '' : egp(z.difference),
+      z.cashiers.map((c) => `${c.name}: ${egp(c.revenue)}`).join('، ')]))
 
   return Buffer.from(await wb.xlsx.writeBuffer())
 }

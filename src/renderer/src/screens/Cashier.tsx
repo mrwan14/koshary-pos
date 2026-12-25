@@ -14,7 +14,7 @@ import StockDialog from './StockDialog'
 const EMPTY: CartState = { lines: [], selected: null }
 const lineTitle = (l: KeyedLine) => (l.kind === 'koshary' ? `كشري ${l.name}` : l.name)
 
-export default function Cashier({ user, shift, onShiftClosed, onLogout }: { user: User; shift: Shift; onShiftClosed: () => void; onLogout: () => void }) {
+export default function Cashier({ user, shift, onLogout }: { user: User; shift: Shift; onLogout: () => void }) {
   const [menu, setMenu] = useState<Menu | null>(null)
   const [settings, setSettings] = useState<Settings | null>(null)
   const [loadError, setLoadError] = useState('')
@@ -33,7 +33,7 @@ export default function Cashier({ user, shift, onShiftClosed, onLogout }: { user
     catch (e) { setLoadError((e as Error).message) }
   }, [])
   const refreshNext = useCallback(() => { api.nextNumber().then(setNextNo).catch(() => {}) }, [])
-  const refreshStock = useCallback(() => { api.stockItems().then((l) => setLowStock(l.filter((i) => i.low).length)).catch(() => {}) }, [])
+  const refreshStock = useCallback(() => { if (!isAdmin) return; api.stockItems().then((l) => setLowStock(l.filter((i) => i.low).length)).catch(() => {}) }, [isAdmin])
   useEffect(() => { load(); refreshNext(); refreshStock() }, [load, refreshNext, refreshStock])
 
   const totals = useMemo(() => computeTotals(cart.lines, { taxPct: settings?.taxPct ?? 0, servicePct: settings?.servicePct ?? 0 }, { type, deliveryFee: settings?.deliveryFee ?? 0 }), [cart.lines, settings, type])
@@ -93,12 +93,14 @@ export default function Cashier({ user, shift, onShiftClosed, onLogout }: { user
         <span className="text-muted mr-auto">الكاشير: <b className="text-ink">{user.name}</b><span className="hidden xl:inline"> · وردية من {shift.openedAt.slice(11, 16)}</span></span>
         <Button variant="ghost" onClick={() => setDialog('orders')}>طلبات اليوم</Button>
         <Button variant="ghost" onClick={() => setDialog('expense')}>مصروف</Button>
-        <Button variant="ghost" onClick={() => setDialog('stock')} className="relative">المخزن
-          {lowStock > 0 && <span className="absolute -top-2 -left-2 min-w-6 h-6 px-1 rounded-full bg-danger text-white text-sm grid place-items-center tabular" aria-label={`${lowStock} أصناف ناقصة`}>{lowStock}</span>}
-        </Button>
+        {isAdmin && (
+          <Button variant="ghost" onClick={() => setDialog('stock')} className="relative">المخزن
+            {lowStock > 0 && <span className="absolute -top-2 -left-2 min-w-6 h-6 px-1 rounded-full bg-danger text-white text-sm grid place-items-center tabular" aria-label={`${lowStock} أصناف ناقصة`}>{lowStock}</span>}
+          </Button>
+        )}
         {isAdmin && <Button onClick={() => setDialog('admin')}>لوحة المدير</Button>}
-        <Button variant="ghost" onClick={() => setDialog('close')}>إغلاق الوردية</Button>
-        <Button variant="ghost" onClick={onLogout}>خروج</Button>
+        {/* D1: leaving always counts the till and closes the shift */}
+        <Button variant="ghost" onClick={() => setDialog('close')}>إنهاء الوردية وخروج</Button>
       </header>
 
       <div className="flex-1 min-h-0 flex">
@@ -132,7 +134,7 @@ export default function Cashier({ user, shift, onShiftClosed, onLogout }: { user
               {menu.addons.length > 0 && (
                 <div className={`rounded-2xl border-2 p-4 transition ${selected?.kind === 'koshary' ? 'border-lentil bg-surface' : 'border-dashed border-line'}`}>
                   <h2 className="text-lg font-bold mb-3 flex items-center gap-2 flex-wrap">
-                    <span className="text-muted">2. الإضافات</span>
+                    <span className="text-muted">2. {settings?.addonsTitle ?? 'الإضافات'}</span>
                     {selected?.kind === 'koshary'
                       ? <span className="rounded-full bg-lentil text-white px-3 py-0.5 text-base">لـ {lineTitle(selected)}{selected.qty > 1 ? ` ×${selected.qty}` : ''}</span>
                       : <span className="text-muted text-base font-normal">— اضغط على طبق كشري في الطلب أولاً</span>}
@@ -156,7 +158,7 @@ export default function Cashier({ user, shift, onShiftClosed, onLogout }: { user
 
               {menu.items.length > 0 && (
                 <div>
-                  <h2 className="text-lg font-bold text-muted mb-3">أصناف أخرى</h2>
+                  <h2 className="text-lg font-bold text-muted mb-3">{settings?.itemsTitle ?? 'أصناف أخرى'}</h2>
                   <div className="grid grid-cols-3 lg:grid-cols-5 gap-3">
                     {menu.items.map((it) => (
                       <button key={it.id} onClick={() => setCart((c) => addLine(c, { kind: 'item', refId: it.id, name: it.name, unitPrice: it.price }))}
@@ -253,9 +255,9 @@ export default function Cashier({ user, shift, onShiftClosed, onLogout }: { user
 
       {dialog === 'pay' && <PayDialog cart={cart.lines} type={type} total={totals.total} onPaid={onPaid} onClose={() => setDialog(null)} />}
       {dialog === 'orders' && <OrdersDialog isAdmin={false} onClose={() => { setDialog(null); refreshNext() }} />}
-      {dialog === 'close' && <CloseShiftDialog onClose={() => setDialog(null)} onClosed={onShiftClosed} />}
+      {dialog === 'close' && <CloseShiftDialog onClose={() => setDialog(null)} onClosed={onLogout} />}
       {dialog === 'expense' && <ExpenseDialog isAdmin={isAdmin} onClose={() => setDialog(null)} />}
-      {dialog === 'stock' && <StockDialog onClose={() => { setDialog(null); refreshStock() }} />}
+      {isAdmin && dialog === 'stock' && <StockDialog onClose={() => { setDialog(null); refreshStock() }} />}
     </div>
   )
 }

@@ -48,6 +48,7 @@ describe('salesReport', () => {
     const cashier = repo.createUser({ name: 'أحمد', pin: '1111', role: 'cashier' })
     const pepsi = repo.createItem({ name: 'بيبسي', price: 1500 })
     sell('2026-11-21T12:00:00', [koshary('كبير', 2, ['بصل مقرمش', 'شطة'])])
+    repo.handoverShift(cashier.id, 0, at('2026-11-21T12:15:00'))
     sell('2026-11-21T12:30:00', [koshary('كبير', 1, ['بصل مقرمش']), { kind: 'item', refId: pepsi.id, name: 'بيبسي', unitPrice: 1500, addons: [], qty: 3 }], 'takeaway', cashier.id)
 
     const r = salesReport(repo.db, { from: '2026-11-21', to: '2026-11-21' })

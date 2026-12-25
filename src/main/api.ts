@@ -5,7 +5,7 @@ import { Repo, PosError, localDate } from './db/repo'
 import { Lockout } from './lockout'
 import { printHtml, listPrinters } from './printing/printer'
 import { receiptHtml, zReportHtml, sampleOrder, kitchenHtml } from './printing/receipt'
-import type { CreateOrderInput, Order, OrderType, Settings, User } from '../shared/types'
+import { RESET_CONFIRM_WORD, type CreateOrderInput, type Order, type OrderType, type Settings, type User } from '../shared/types'
 import { salesReport } from './db/reports'
 import { buildWorkbook } from './export'
 import { backupNow, listBackups, needsDailyBackup, restoreInto, validateBackupFile } from './backup'
@@ -72,7 +72,12 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
       return u
     }],
     'auth.me': ['public', () => session],
-    'auth.logout': ['user', () => { session = null; return true }],
+    // D1: leaving means counting the till; the UI closes the shift first
+    'auth.logout': ['user', (_a, { user }) => {
+      if (repo.hasOwnOpenShift(user.id)) throw new PosError('أغلق ورديتك وعُدّ الدرج قبل الخروج')
+      session = null
+      return true
+    }],
     'auth.changePin': ['user', ({ pin }, { user }) => {
       repo.changePin(user.id, String(pin ?? ''))
       session = repo.getUser(user.id)
@@ -84,6 +89,7 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
 
     'shift.current': ['user', () => repo.currentShift()],
     'shift.open': ['user', ({ openingCash }, { user }) => repo.openShift(user.id, openingCash)],
+    'shift.handover': ['user', ({ countedCash }, { user }) => repo.handoverShift(user.id, countedCash)],
     // blind close: the cashier never sees expected cash; nothing is printed (the admin reviews shifts)
     'shift.close': ['user', ({ countedCash }, { user }) => { repo.closeShift(user.id, countedCash); return { closed: true } }],
     'shift.list': ['admin', (a) => repo.listShifts({ ...range(a), userId: a?.userId ? Number(a.userId) : undefined })],
@@ -104,9 +110,9 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
       return id ? repo.updateExpenseCategory(Number(id), { name, active }) : repo.createExpenseCategory(String(name ?? ''))
     }],
 
-    'stock.items': ['user', () => repo.listStockItems()],
-    'stock.move': ['user', (a, { user }) => repo.addStockMove({ itemId: Number(a?.itemId), kind: a?.kind, qty: Number(a?.qty), cost: a?.cost ? Number(a.cost) : undefined, note: a?.note }, user)],
-    'stock.moves': ['user', (a) => repo.listStockMoves({ itemId: a?.itemId ? Number(a.itemId) : undefined, limit: 100 })],
+    'stock.items': ['admin', () => repo.listStockItems()],
+    'stock.move': ['admin', (a, { user }) => repo.addStockMove({ itemId: Number(a?.itemId), kind: a?.kind, qty: Number(a?.qty), cost: a?.cost ? Number(a.cost) : undefined, note: a?.note }, user)],
+    'stock.moves': ['admin', (a) => repo.listStockMoves({ itemId: a?.itemId ? Number(a.itemId) : undefined, limit: 100 })],
     'admin.stock.items': ['admin', () => repo.listStockItems(true)],
     'admin.stock.save': ['admin', ({ id, name, unit, minQty, active }, { user }) => {
       repo.audit(user.id, 'stockItem.save', { id, name, unit, minQty, active })
@@ -185,7 +191,7 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
       })
       if (res.canceled || !res.filePath) return null
       const orders = repo.listOrders({ ...r, limit: 100000 }).filter((o) => !type || o.type === type)
-      writeFileSync(res.filePath, await buildWorkbook(salesReport(repo.db, r, { type }), orders, { expenses: repo.listExpenses(r), shifts: repo.listShifts(r), type }))
+      writeFileSync(res.filePath, await buildWorkbook(salesReport(repo.db, r, { type }), orders, { expenses: repo.listExpenses(r), shifts: repo.listShifts(r), type, titles: repo.getSettings() }))
       shell.showItemInFolder(res.filePath)
       return res.filePath
     }],
@@ -221,6 +227,21 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
       catch { if (repo.db.isOpen) throw new PosError('فشل استرجاع النسخة، البيانات الحالية لم تتغير') }
       env.relaunch() // reopen whichever database is now in place
       return true
+    }],
+
+    // "start fresh" after testing: the logged-in admin re-enters their PIN and types the confirm word.
+    // A full backup is taken first so the reset can be undone with backup.restore.
+    'admin.resetData': ['admin', ({ pin, confirm }, { user }) => {
+      const left = lockout.remainingMs()
+      if (left > 0) throw new PosError(`محاولات كثيرة، انتظر ${Math.ceil(left / 1000)} ثانية`)
+      const me = repo.verifyPin(String(pin ?? ''))
+      if (!me || me.id !== user.id) { lockout.fail(); throw new PosError('الرقم السري غير صحيح') }
+      lockout.success()
+      if (confirm !== RESET_CONFIRM_WORD) throw new PosError(`اكتب «${RESET_CONFIRM_WORD}» للتأكيد`)
+      let file: string
+      try { file = runBackup() } catch { throw new PosError('تعذّر حفظ نسخة احتياطية، لم يتم مسح أي بيانات') }
+      repo.resetData(user.id, { backup: basename(file) })
+      return { backup: basename(file) }
     }],
 
     'settings.set': ['admin', (p: Partial<Settings>, { user }) => {

@@ -24,21 +24,21 @@ export default function CloseShiftDialog({ onClose, onClosed }: { onClose: () =>
         <div className="flex flex-col items-center gap-4 text-center">
           <div className="w-16 h-16 rounded-full bg-ok text-white grid place-items-center"><Icon.check className="w-9 h-9" /></div>
           <p className="text-xl">تم تسجيل النقدية. يراجع المدير تفاصيل الوردية من لوحة المدير.</p>
-          <Button size="lg" className="w-full" onClick={onClosed}>تم</Button>
+          <Button size="lg" className="w-full" onClick={onClosed}>تسجيل الخروج</Button>
         </div>
       </Modal>
     )
   }
 
   return (
-    <Modal title="إغلاق الوردية" onClose={busy ? undefined : onClose}>
+    <Modal title="إنهاء الوردية والخروج" onClose={busy ? undefined : onClose}>
       <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); close() }}>
         <p className="text-lg text-muted">عُدّ كل النقدية الموجودة في الدرج واكتبها هنا.</p>
         <input autoFocus inputMode="decimal" value={counted} aria-label="النقدية الموجودة في الدرج" placeholder="0"
           onChange={(e) => setCounted(e.target.value.replace(/[^\d.]/g, '').slice(0, 9))}
           className="text-center text-5xl font-extrabold py-4 rounded-xl border-2 border-line focus:border-brand outline-none tabular" />
         <Keypad onKey={press} showDot />
-        <Button type="submit" variant="danger" size="lg" disabled={busy || !counted}>إغلاق الوردية</Button>
+        <Button type="submit" variant="danger" size="lg" disabled={busy || !counted}>إغلاق الوردية والخروج</Button>
       </form>
     </Modal>
   )
