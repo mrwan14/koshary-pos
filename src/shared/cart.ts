@@ -22,6 +22,16 @@ export function toggleAddon(s: CartState, a: CartAddon): CartState {
   return { ...s, lines: s.lines.map((l) => (l.key === target.key ? { ...l, addons } : l)) }
 }
 
+/**
+ * Add-on button: with a koshary dish selected it toggles the add-on on that dish; otherwise the
+ * add-on is sold on its own as a separate line (tapping again bumps that line's qty).
+ */
+export function tapAddon(s: CartState, a: CartAddon): CartState {
+  const target = s.lines.find((l) => l.key === s.selected)
+  if (target?.kind === 'koshary') return toggleAddon(s, a)
+  return addLine(s, { kind: 'addon', refId: a.id, name: a.name, unitPrice: a.price })
+}
+
 export function setQty(s: CartState, key: string, qty: number): CartState {
   const q = Math.min(MAX_QTY, Math.max(1, Math.floor(qty) || 1))
   return { ...s, lines: s.lines.map((l) => (l.key === key ? { ...l, qty: q } : l)) }

@@ -291,7 +291,7 @@ export class Repo {
     const addons = new Map(this.listAddons().map((s) => [s.id, s]))
     return lines.map((l) => {
       if (!Number.isInteger(l.qty) || l.qty < 1 || l.qty > MAX_QTY) throw new PosError(`الكمية يجب أن تكون بين 1 و ${MAX_QTY}`)
-      const src = l.kind === 'koshary' ? sizes.get(l.refId) : l.kind === 'item' ? items.get(l.refId) : undefined
+      const src = l.kind === 'koshary' ? sizes.get(l.refId) : l.kind === 'item' ? items.get(l.refId) : l.kind === 'addon' ? addons.get(l.refId) : undefined
       if (!src) throw new PosError('صنف غير متاح، حدّث الصفحة')
       const lineAddons = l.kind === 'koshary' ? (l.addons ?? []).map((a) => {
         const ad = addons.get(a.id)

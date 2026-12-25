@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { addLine, toggleAddon, setQty, removeLine, type CartState } from './cart'
+import { addLine, toggleAddon, tapAddon, setQty, removeLine, type CartState } from './cart'
 
 const empty: CartState = { lines: [], selected: null }
 const large = { kind: 'koshary' as const, refId: 3, name: 'كبير', unitPrice: 4500 }
@@ -57,5 +57,27 @@ describe('cart', () => {
     s = removeLine(s, b.key)
     expect(s.lines).toHaveLength(1)
     expect(s.selected).toBe(a.key)
+  })
+})
+
+describe('tapAddon (add-ons can be sold alone)', () => {
+  it('with no koshary selected, adds the add-on as its own line, and a second tap bumps its qty', () => {
+    let s = tapAddon(empty, onions)
+    expect(s.lines).toMatchObject([{ kind: 'addon', refId: 1, name: 'بصل', unitPrice: 1000, qty: 1, addons: [] }])
+    expect(s.selected).toBe(s.lines[0].key)
+    s = tapAddon(s, onions)
+    expect(s.lines).toHaveLength(1)
+    expect(s.lines[0].qty).toBe(2)
+  })
+  it('with an other item selected, still adds a separate add-on line', () => {
+    const s = tapAddon(addLine(empty, { kind: 'item', refId: 1, name: 'بيبسي', unitPrice: 1500 }), onions)
+    expect(s.lines.map((l) => [l.kind, l.addons.length])).toEqual([['item', 0], ['addon', 0]])
+  })
+  it('with a koshary selected, toggles the add-on on that dish as before', () => {
+    let s = tapAddon(addLine(empty, large), onions)
+    expect(s.lines).toHaveLength(1)
+    expect(s.lines[0].addons).toEqual([onions])
+    s = tapAddon(s, onions)
+    expect(s.lines[0].addons).toEqual([])
   })
 })

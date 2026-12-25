@@ -137,6 +137,19 @@ describe('orders', () => {
     expect(o.total).toBe(1000)
   })
 
+  it('sells an add-on on its own, priced from the DB, with no koshary in the order', () => {
+    const salsa = repo.listAddons().find((a) => a.name === 'صلصة زيادة')!
+    const line = { kind: 'addon', refId: salsa.id, name: 'x', unitPrice: 1, addons: [{ id: salsa.id, name: 'x', price: 1 }], qty: 2 } as CartLine
+    const o = repo.createOrder({ clientRef: 'sa1', userId: adminId(), type: 'takeaway', lines: [line], received: 100000 }, at('2026-11-21T12:00:00'))
+    expect(o.lines).toEqual([{ kind: 'addon', refId: salsa.id, name: 'صلصة زيادة', unitPrice: salsa.price, qty: 2, lineTotal: salsa.price * 2, addons: [] }])
+    expect(o.total).toBe(salsa.price * 2)
+  })
+
+  it('rejects a standalone add-on that is not on the menu', () => {
+    const line = { kind: 'addon', refId: 9999, name: 'x', unitPrice: 0, addons: [], qty: 1 } as CartLine
+    expect(() => repo.createOrder({ clientRef: 'sa2', userId: adminId(), type: 'takeaway', lines: [line], received: 100000 }, at('2026-11-21T12:00:00'))).toThrow(PosError)
+  })
+
   it('uses current DB prices, not prices sent by the client', () => {
     const tampered = { ...largeOnions(1), unitPrice: 1 }
     const o = repo.createOrder({ clientRef: 't', userId: adminId(), type: 'takeaway', lines: [tampered], received: 100000 }, at('2026-11-21T12:00:00'))

@@ -3,9 +3,12 @@ export type Piasters = number
 
 export interface CartAddon { id: number; name: string; price: Piasters }
 
+/** koshary = a dish of one size; item = other menu item; addon = an add-on sold on its own */
+export type LineKind = 'koshary' | 'item' | 'addon'
+
 export interface CartLine {
-  kind: 'koshary' | 'item'
-  /** size id for koshary, item id for items */
+  kind: LineKind
+  /** size id for koshary, item id for items, add-on id for standalone add-ons */
   refId: number
   name: string
   unitPrice: Piasters

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Order, OrderType, Settings, Shift, User } from '@shared/types'
 import { computeTotals, formatAmount, lineTotal } from '@shared/pricing'
-import { addLine, removeLine, setQty, toggleAddon, type CartState, type KeyedLine } from '@shared/cart'
+import { addLine, removeLine, setQty, tapAddon, toggleAddon, type CartState, type KeyedLine } from '@shared/cart'
 import { api, type Menu } from '../api'
 import { Button, Icon, Spinner } from '../components/ui'
 import PayDialog from './PayDialog'
@@ -136,19 +136,19 @@ export default function Cashier({ user, shift, onLogout }: { user: User; shift: 
               </div>
 
               {menu.addons.length > 0 && (
-                <div className={`rounded-2xl border-2 p-4 transition ${selected?.kind === 'koshary' ? 'border-lentil bg-surface' : 'border-dashed border-line'}`}>
+                <div className={`rounded-2xl border-2 p-4 transition ${selected?.kind === 'koshary' ? 'border-lentil bg-surface' : 'border-line'}`}>
                   <h2 className="text-lg font-bold mb-3 flex items-center gap-2 flex-wrap">
                     <span className="text-muted">2. {settings?.addonsTitle ?? 'الإضافات'}</span>
                     {selected?.kind === 'koshary'
                       ? <span className="rounded-full bg-lentil text-white px-3 py-0.5 text-base">لـ {lineTitle(selected)}{selected.qty > 1 ? ` ×${selected.qty}` : ''}</span>
-                      : <span className="text-muted text-base font-normal">— اضغط على طبق كشري في الطلب أولاً</span>}
+                      : <span className="text-muted text-base font-normal">— تتباع لوحدها، أو اختار طبق كشري من الطلب لإضافتها عليه</span>}
                   </h2>
                   <div className="flex flex-wrap gap-3">
                     {menu.addons.map((a) => {
-                      const on = selected?.addons.some((x) => x.id === a.id) ?? false
+                      const on = selected?.kind === 'koshary' && selected.addons.some((x) => x.id === a.id)
                       return (
-                        <button key={a.id} disabled={selected?.kind !== 'koshary'} aria-pressed={on}
-                          onClick={() => setCart((c) => toggleAddon(c, { id: a.id, name: a.name, price: a.price }))}
+                        <button key={a.id} aria-pressed={on}
+                          onClick={() => setCart((c) => tapAddon(c, { id: a.id, name: a.name, price: a.price }))}
                           className={`px-5 py-3.5 rounded-xl border-2 text-xl font-bold transition disabled:opacity-40 flex items-center gap-2
                             ${on ? 'bg-lentil border-lentil text-white' : 'bg-surface border-line hover:border-lentil'}`}>
                           {on ? <Icon.check /> : <Icon.plus />}
@@ -198,7 +198,7 @@ export default function Cashier({ user, shift, onLogout }: { user: User; shift: 
             {cart.lines.map((l) => {
               const sel = l.key === cart.selected
               return (
-                <li key={l.key} onClick={() => setCart((c) => ({ ...c, selected: l.key }))} aria-current={sel}
+                <li key={l.key} onClick={() => setCart((c) => ({ ...c, selected: c.selected === l.key ? null : l.key }))} aria-current={sel}
                   className={`rounded-xl border-2 px-3 py-2 cursor-pointer flex items-center gap-2 ${sel ? 'border-brand bg-brand-soft' : 'border-transparent hover:bg-bg'}`}>
                   <div className="flex-1 min-w-0">
                     <div className="text-lg font-bold leading-tight truncate">{lineTitle(l)}</div>

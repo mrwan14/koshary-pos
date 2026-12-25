@@ -145,6 +145,25 @@ const MIGRATIONS: string[] = [
   CREATE TABLE delivery_areas (id INTEGER PRIMARY KEY, name TEXT NOT NULL, price INTEGER NOT NULL, sort INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);
   ALTER TABLE orders ADD COLUMN delivery_area_id INTEGER REFERENCES delivery_areas(id);
   ALTER TABLE orders ADD COLUMN delivery_area_name TEXT;
+  `,
+  // add-ons can be sold on their own: order_lines.kind gains 'addon'. SQLite cannot alter a CHECK,
+  // so the table is rebuilt with the same ids (order_line_addons.line_id keeps pointing at them).
+  `
+  CREATE TABLE order_lines_v2 (
+    id INTEGER PRIMARY KEY,
+    order_id INTEGER NOT NULL REFERENCES orders(id),
+    kind TEXT NOT NULL CHECK (kind IN ('koshary','item','addon')),
+    ref_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    unit_price INTEGER NOT NULL,
+    qty INTEGER NOT NULL,
+    line_total INTEGER NOT NULL
+  );
+  INSERT INTO order_lines_v2 (id, order_id, kind, ref_id, name, unit_price, qty, line_total)
+    SELECT id, order_id, kind, ref_id, name, unit_price, qty, line_total FROM order_lines;
+  DROP TABLE order_lines;
+  ALTER TABLE order_lines_v2 RENAME TO order_lines;
+  CREATE INDEX idx_lines_order ON order_lines(order_id);
   `
 ]
 

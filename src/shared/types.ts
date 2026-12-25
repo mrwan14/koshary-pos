@@ -1,4 +1,4 @@
-import type { CartLine, Piasters } from './pricing'
+import type { CartLine, LineKind, Piasters } from './pricing'
 
 export type Role = 'admin' | 'cashier'
 export type OrderType = 'dine_in' | 'takeaway' | 'delivery'
@@ -34,7 +34,7 @@ export interface StockMove {
 }
 
 export interface OrderLine {
-  kind: 'koshary' | 'item'; refId: number; name: string; unitPrice: Piasters; qty: number; lineTotal: Piasters
+  kind: LineKind; refId: number; name: string; unitPrice: Piasters; qty: number; lineTotal: Piasters
   addons: { id: number; name: string; price: Piasters }[]
 }
 

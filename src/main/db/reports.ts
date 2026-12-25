@@ -48,8 +48,12 @@ export function salesReport(db: DatabaseSync, range: DateRange, opts: { type?: O
     // size revenue = dish price only; add-on revenue is reported separately
     sizes: rows(`SELECT l.name, SUM(l.qty) AS qty, SUM(l.unit_price * l.qty) AS revenue FROM order_lines l JOIN orders o ON o.id = l.order_id
       WHERE ${PAID} AND l.kind = 'koshary' GROUP BY l.name ORDER BY qty DESC, l.name`),
-    addons: rows(`SELECT a.name, SUM(l.qty) AS qty, SUM(a.price * l.qty) AS revenue FROM order_line_addons a JOIN order_lines l ON l.id = a.line_id JOIN orders o ON o.id = l.order_id
-      WHERE ${PAID} GROUP BY a.name ORDER BY qty DESC, a.name`),
+    // add-ons on dishes (counted per dish) plus add-ons sold on their own
+    addons: rows(`SELECT name, SUM(qty) AS qty, SUM(revenue) AS revenue FROM (
+        SELECT a.name, l.qty, a.price * l.qty AS revenue FROM order_line_addons a JOIN order_lines l ON l.id = a.line_id JOIN orders o ON o.id = l.order_id WHERE ${PAID}
+        UNION ALL
+        SELECT l.name, l.qty, l.line_total AS revenue FROM order_lines l JOIN orders o ON o.id = l.order_id WHERE ${PAID} AND l.kind = 'addon'
+      ) GROUP BY name ORDER BY qty DESC, name`),
     items: rows(`SELECT l.name, SUM(l.qty) AS qty, SUM(l.line_total) AS revenue FROM order_lines l JOIN orders o ON o.id = l.order_id
       WHERE ${PAID} AND l.kind = 'item' GROUP BY l.name ORDER BY qty DESC, l.name`),
     cashiers: all(`SELECT u.name, COUNT(*) AS orders, SUM(o.total) AS revenue FROM orders o JOIN users u ON u.id = o.user_id WHERE ${PAID} GROUP BY u.id ORDER BY revenue DESC`)

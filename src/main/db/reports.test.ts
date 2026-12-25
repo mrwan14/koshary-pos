@@ -25,6 +25,17 @@ beforeEach(() => {
 })
 
 describe('salesReport', () => {
+  it('counts standalone add-ons in add-on sales, not in dishes or items', () => {
+    const salsa = repo.listAddons().find((a) => a.name === 'صلصة زيادة')!
+    const alone = { kind: 'addon', refId: salsa.id, name: salsa.name, unitPrice: salsa.price, addons: [], qty: 3 } as CartLine
+    sell('2026-11-21T12:00:00', [koshary('كبير', 2, ['صلصة زيادة'])])   // salsa on 2 dishes
+    sell('2026-11-21T12:30:00', [alone])                                // 3 salsa on their own
+    const r = salesReport(repo.db, { from: '2026-11-21', to: '2026-11-21' })
+    expect(r.addons).toEqual([{ name: 'صلصة زيادة', qty: 5, revenue: salsa.price * 5 }])
+    expect(r.summary.dishes).toBe(2)
+    expect(r.items).toEqual([])
+  })
+
   it('summarises revenue, counts, average, and excludes cancelled orders', () => {
     // seed prices: كبير 45, وسط 35, بصل مقرمش 10
     sell('2026-11-20T13:10:00', [koshary('كبير', 2, ['بصل مقرمش'])])           // 110

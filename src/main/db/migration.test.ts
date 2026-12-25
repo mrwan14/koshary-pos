@@ -94,3 +94,17 @@ describe('migration v2 -> v3: delivery areas (v0.4.2)', () => {
     expect(areas(openDb(new DatabaseSync(':memory:')))).toEqual([])
   })
 })
+
+describe('migration: standalone add-on lines', () => {
+  it('keeps existing lines and add-ons, accepts addon lines, still rejects unknown kinds', () => {
+    const db = v03Database()
+    openDb(db)
+    expect(db.prepare('SELECT id, kind, name, line_total FROM order_lines').all()).toEqual([{ id: 1, kind: 'koshary', name: 'كبير', line_total: 9000 }])
+    expect(db.prepare('SELECT line_id, name FROM order_line_addons').all()).toEqual([{ line_id: 1, name: 'بصل مقرمش' }])
+    const ins = (id: number, kind: string) => db.prepare(`INSERT INTO order_lines (id, order_id, kind, ref_id, name, unit_price, qty, line_total) VALUES (?, 1, ?, 1, 'صلصة زيادة', 500, 1, 500)`).run(id, kind)
+    expect(() => ins(10, 'addon')).not.toThrow()
+    expect(() => ins(11, 'combo')).toThrow()
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_lines_order'").all()).toHaveLength(1)
+  })
+})
