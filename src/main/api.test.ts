@@ -86,8 +86,12 @@ describe('admin.resetData', () => {
     expect(orders()).toBe(0)
     const files = readdirSync(dir)
     expect(files).toHaveLength(1)
+    expect(files[0]).toMatch(/^koshary-before-reset-\d{4}-\d{2}-\d{2}_\d{6}\.db$/)
     const copy = new DatabaseSync(join(dir, files[0]), { readOnly: true })
     expect((copy.prepare('SELECT COUNT(*) AS n FROM orders').get() as { n: number }).n).toBe(1)
     copy.close()
+    const info = (await api.handle('backup.info', {})) as any
+    expect(info.data.resetBackups.map((b: any) => b.name)).toEqual(files)
+    expect(info.data.backups).toEqual([])
   })
 })

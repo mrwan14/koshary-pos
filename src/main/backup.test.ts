@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { openDb, SCHEMA_VERSION } from './db/schema'
 import { Repo } from './db/repo'
-import { backupNow, listBackups, validateBackupFile, needsDailyBackup, BACKUP_KEEP } from './backup'
+import { backupNow, listBackups, listResetBackups, validateBackupFile, needsDailyBackup, BACKUP_KEEP } from './backup'
 
 let dir: string
 let repo: Repo
@@ -103,6 +103,27 @@ describe('restoreInto', () => {
 })
 
 describe('safety backup before restore', () => {
+  it('a before-reset backup is never pruned and still restores', () => {
+    const kept = backupNow(repo.db, dir, new Date(2026, 0, 1, 9), BACKUP_KEEP, 'before-reset')
+    expect(kept.endsWith('koshary-before-reset-2026-01-01_090000.db')).toBe(true)
+    for (let i = 0; i < BACKUP_KEEP + 3; i++) backupNow(repo.db, dir, new Date(2026, 0, 2 + i, 10))
+    expect(readdirSync(dir)).toContain('koshary-before-reset-2026-01-01_090000.db')
+    expect(listBackups(dir)).toHaveLength(BACKUP_KEEP)
+    expect(validateBackupFile(kept, SCHEMA_VERSION())).toBe(true)
+  })
+
+  it('before-reset backups are listed on their own, newest first, with their date', () => {
+    backupNow(repo.db, dir, new Date(2026, 0, 5, 10))
+    backupNow(repo.db, dir, new Date(2026, 0, 1, 9), BACKUP_KEEP, 'before-reset')
+    backupNow(repo.db, dir, new Date(2026, 0, 3, 9), BACKUP_KEEP, 'before-reset')
+    expect(listResetBackups(dir).map((b) => [b.name, b.date])).toEqual([
+      ['koshary-before-reset-2026-01-03_090000.db', '2026-01-03'],
+      ['koshary-before-reset-2026-01-01_090000.db', '2026-01-01']
+    ])
+    expect(listBackups(dir).map((b) => b.name)).toEqual(['koshary-2026-01-05_100000.db'])
+    expect(listResetBackups(join(dir, 'missing'))).toEqual([])
+  })
+
   it('keep=Infinity never prunes (the chosen oldest backup survives)', () => {
     for (let i = 0; i < BACKUP_KEEP; i++) backupNow(repo.db, dir, new Date(2026, 0, 1 + i, 10))
     const oldest = listBackups(dir).at(-1)!.name

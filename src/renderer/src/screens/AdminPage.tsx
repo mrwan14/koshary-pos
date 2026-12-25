@@ -521,6 +521,15 @@ function BackupSection() {
           </ul>
         )}
       </Card>
+      {info.resetBackups.length > 0 && (
+        <Card title="نسخ قبل مسح البيانات" sub="محفوظة دائماً ولا تُحذف تلقائياً. لاسترجاع واحدة منها اضغط «اختيار نسخة للاسترجاع» واختر الملف.">
+          <ul className="divide-y divide-line">
+            {info.resetBackups.map((b) => (
+              <li key={b.name} className="flex justify-between py-2"><span dir="ltr" className="tabular">{b.name}</span><span className="text-muted tabular">{Math.max(1, Math.round(b.size / 1024))} KB</span></li>
+            ))}
+          </ul>
+        </Card>
+      )}
       <Card title="استرجاع نسخة" sub="يستبدل كل البيانات الحالية بنسخة قديمة. يحفظ البرنامج نسخة من بياناتك الحالية أولاً.">
         <Button size="lg" variant="danger" disabled={busy} onClick={() => run(api.backupRestore)}>اختيار نسخة للاسترجاع…</Button>
       </Card>
@@ -528,7 +537,7 @@ function BackupSection() {
         <h3 className="text-xl font-extrabold text-danger flex items-center gap-2"><Icon.warn />مسح بيانات التجربة</h3>
         <p className="mt-1 mb-4">
           يمسح كل الطلبات والورديات والمصروفات وحركات المخزن وسجل العمليات، لتبدأ بالطلبات الحقيقية من رقم 1.
-          <br /><span className="text-muted">الأسعار والموظفون وإعدادات المحل والطابعات وأصناف المخزن تبقى كما هي. يحفظ البرنامج نسخة احتياطية أولاً.</span>
+          <br /><span className="text-muted">الأسعار والموظفون وإعدادات المحل والطابعات وأصناف المخزن تبقى كما هي. يحفظ البرنامج نسخة احتياطية أولاً لا تُحذف أبداً (koshary-before-reset).</span>
         </p>
         <Button size="lg" variant="danger" disabled={busy} onClick={() => setResetOpen(true)}>مسح كل البيانات…</Button>
       </section>

@@ -8,7 +8,7 @@ import { receiptHtml, zReportHtml, sampleOrder, kitchenHtml } from './printing/r
 import { RESET_CONFIRM_WORD, type CreateOrderInput, type Order, type OrderType, type Settings, type User } from '../shared/types'
 import { salesReport } from './db/reports'
 import { buildWorkbook } from './export'
-import { backupNow, listBackups, needsDailyBackup, restoreInto, validateBackupFile } from './backup'
+import { BACKUP_KEEP, backupNow, listBackups, listResetBackups, needsDailyBackup, restoreInto, validateBackupFile } from './backup'
 import { SCHEMA_VERSION } from './db/schema'
 import { isIsoDate } from '../shared/dates'
 
@@ -197,7 +197,7 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
       return res.filePath
     }],
 
-    'backup.info': ['admin', () => ({ dir: backupDir(), lastBackupDate: repo.getMeta('lastBackupDate'), backups: listBackups(backupDir()).slice(0, 10) })],
+    'backup.info': ['admin', () => ({ dir: backupDir(), lastBackupDate: repo.getMeta('lastBackupDate'), backups: listBackups(backupDir()).slice(0, 10), resetBackups: listResetBackups(backupDir()) })],
     'backup.now': ['admin', ({}, { user }) => { const p = runBackup(); repo.audit(user.id, 'backup.now', { file: basename(p) }); return p }],
     'backup.openFolder': ['admin', async () => { const d = backupDir(); if (!existsSync(d)) runBackup(); await shell.openPath(d); return true }],
     'backup.chooseDir': ['admin', async ({}, { user }) => {
@@ -240,7 +240,8 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
       lockout.success()
       if (confirm !== RESET_CONFIRM_WORD) throw new PosError(`اكتب «${RESET_CONFIRM_WORD}» للتأكيد`)
       let file: string
-      try { file = runBackup() } catch { throw new PosError('تعذّر حفظ نسخة احتياطية، لم يتم مسح أي بيانات') }
+      // kept forever: its name is outside the daily rotation, so pruning never deletes it
+      try { file = backupNow(repo.db, backupDir(), new Date(), BACKUP_KEEP, 'before-reset') } catch { throw new PosError('تعذّر حفظ نسخة احتياطية، لم يتم مسح أي بيانات') }
       repo.resetData(user.id, { backup: basename(file) })
       return { backup: basename(file) }
     }],

@@ -11,22 +11,33 @@ export interface BackupInfo { name: string; path: string; size: number; date: st
 const pad = (n: number) => String(n).padStart(2, '0')
 const stamp = (d: Date) => `${localDate(d)}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
 
-export function listBackups(dir: string): BackupInfo[] {
+const RESET_NAME = /^koshary-before-reset-(\d{4}-\d{2}-\d{2})_\d{6}(_\d+)?\.db$/
+
+function list(dir: string, pattern: RegExp): BackupInfo[] {
   if (!dir || !existsSync(dir)) return []
   return readdirSync(dir)
-    .filter((n) => NAME.test(n))
+    .filter((n) => pattern.test(n))
     .sort()
     .reverse()
     .map((name) => {
       const path = join(dir, name)
-      return { name, path, size: statSync(path).size, date: name.slice(8, 18) }
+      return { name, path, size: statSync(path).size, date: /\d{4}-\d{2}-\d{2}/.exec(name)![0] }
     })
 }
 
-/** Writes a consistent copy of the live database (VACUUM INTO) and prunes old backups. */
-export function backupNow(db: DatabaseSync, dir: string, now = new Date(), keep = BACKUP_KEEP): string {
+/** The daily rotation, newest first. Only these are pruned. */
+export const listBackups = (dir: string): BackupInfo[] => list(dir, NAME)
+
+/** Copies taken before «clear test data», newest first. Never pruned. */
+export const listResetBackups = (dir: string): BackupInfo[] => list(dir, RESET_NAME)
+
+/**
+ * Writes a consistent copy of the live database (VACUUM INTO) and prunes old backups.
+ * A `tag` (e.g. 'before-reset') gives the file a name outside the rotation, so it is never pruned.
+ */
+export function backupNow(db: DatabaseSync, dir: string, now = new Date(), keep = BACKUP_KEEP, tag?: 'before-reset'): string {
   mkdirSync(dir, { recursive: true })
-  const base = `koshary-${stamp(now)}`
+  const base = tag ? `koshary-${tag}-${stamp(now)}` : `koshary-${stamp(now)}`
   let path = join(dir, `${base}.db`)
   for (let i = 2; existsSync(path); i++) path = join(dir, `${base}_${i}.db`)
   db.prepare('VACUUM INTO ?').run(path)
