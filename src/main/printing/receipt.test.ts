@@ -6,7 +6,7 @@ const order: Order = {
   id: 1, dailyNo: 12, businessDate: '2026-11-21', createdAt: '2026-11-21 13:05:00', type: 'dine_in',
   subtotal: 11000, service: 0, tax: 0, total: 11000, received: 20000, change: 9000, status: 'paid',
   userId: 1, userName: 'أحمد', shiftId: 1, cancelReason: null,
-  deliveryFee: 0, customerName: null, customerPhone: null, customerAddress: null, note: null,
+  deliveryFee: 0, customerName: null, customerPhone: null, customerAddress: null, note: null, deliveryAreaId: null, deliveryAreaName: null,
   lines: [
     { kind: 'koshary', refId: 3, name: 'كبير', unitPrice: 4500, qty: 2, lineTotal: 11000, addons: [{ id: 1, name: 'بصل مقرمش', price: 1000 }] }
   ]
@@ -73,7 +73,7 @@ describe('sampleOrder', () => {
 })
 
 describe('delivery receipt and kitchen ticket (v0.4)', () => {
-  const delivery: Order = { ...order, type: 'delivery', deliveryFee: 1500, total: 12500, customerName: 'محمد', customerPhone: '01001234567', customerAddress: 'شارع 9', note: 'بدون شطة' }
+  const delivery: Order = { ...order, type: 'delivery', deliveryFee: 1500, total: 12500, customerName: 'محمد', customerPhone: '01001234567', customerAddress: 'شارع 9', note: 'بدون شطة', deliveryAreaId: 1, deliveryAreaName: 'المعادي' }
   it('customer receipt shows delivery details and fee', () => {
     const h = receiptHtml(delivery, DEFAULT_SETTINGS)
     expect(h).toContain('توصيل')
@@ -94,6 +94,16 @@ describe('delivery receipt and kitchen ticket (v0.4)', () => {
   })
   it('escapes the note', () => {
     expect(kitchenHtml({ ...delivery, note: '<b>x</b>' }, DEFAULT_SETTINGS)).not.toContain('<b>x</b>')
+  })
+  it('v0.4.2: receipt and kitchen ticket show the delivery area, escaped', () => {
+    expect(receiptHtml(delivery, DEFAULT_SETTINGS)).toMatch(/المنطقة<\/td><td class="n">المعادي/)
+    expect(kitchenHtml(delivery, DEFAULT_SETTINGS)).toContain('المعادي')
+    const evil = { ...delivery, deliveryAreaName: '<i>x</i>' }
+    expect(receiptHtml(evil, DEFAULT_SETTINGS)).not.toContain('<i>x</i>')
+    expect(kitchenHtml(evil, DEFAULT_SETTINGS)).not.toContain('<i>x</i>')
+  })
+  it('older delivery orders without an area print without the area line', () => {
+    expect(receiptHtml({ ...delivery, deliveryAreaId: null, deliveryAreaName: null }, DEFAULT_SETTINGS)).not.toContain('المنطقة')
   })
 })
 

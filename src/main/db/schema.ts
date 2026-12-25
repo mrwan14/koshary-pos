@@ -138,6 +138,13 @@ const MIGRATIONS: string[] = [
     expense_id INTEGER REFERENCES expenses(id)
   );
   CREATE INDEX idx_stock_moves_item ON stock_moves(item_id);
+  `,
+  // v0.4.2: delivery areas, each with its own fee. Orders keep a copy of the area's name; both
+  // columns are nullable so older orders and non-delivery orders stay as they are.
+  `
+  CREATE TABLE delivery_areas (id INTEGER PRIMARY KEY, name TEXT NOT NULL, price INTEGER NOT NULL, sort INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);
+  ALTER TABLE orders ADD COLUMN delivery_area_id INTEGER REFERENCES delivery_areas(id);
+  ALTER TABLE orders ADD COLUMN delivery_area_name TEXT;
   `
 ]
 
@@ -161,7 +168,14 @@ function seedV2(db: DatabaseSync) {
   items.forEach(([n, u], i) => it.run(n, u, i))
 }
 
-const SEEDS: Record<number, (db: DatabaseSync) => void> = { 0: seed, 1: seedV2 }
+/** The old flat delivery fee becomes one area, so delivery keeps working after the upgrade. */
+function seedV3(db: DatabaseSync) {
+  const r = db.prepare("SELECT value FROM settings WHERE key = 'deliveryFee'").get() as { value: string } | undefined
+  const fee = r ? Number(JSON.parse(r.value)) : 0
+  if (Number.isInteger(fee) && fee > 0) db.prepare("INSERT INTO delivery_areas (name, price, sort) VALUES ('عام', ?, 0)").run(fee)
+}
+
+const SEEDS: Record<number, (db: DatabaseSync) => void> = { 0: seed, 1: seedV2, 2: seedV3 }
 
 /** Opens and migrates the database. `targetVersion` exists for upgrade tests only. */
 export function openDb(db: DatabaseSync, targetVersion = MIGRATIONS.length): DatabaseSync {

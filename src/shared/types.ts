@@ -44,18 +44,23 @@ export interface Order {
   status: 'paid' | 'cancelled'; userId: number; userName: string; shiftId: number
   cancelReason: string | null; lines: OrderLine[]
   deliveryFee: Piasters; customerName: string | null; customerPhone: string | null; customerAddress: string | null; note: string | null
+  /** the area as it was when the order was sold; null for older orders and non-delivery orders */
+  deliveryAreaId: number | null; deliveryAreaName: string | null
 }
 
 export interface CustomerInput { name?: string; phone?: string; address?: string }
 export interface CreateOrderInput {
   clientRef: string; userId: number; type: OrderType; lines: CartLine[]; received: Piasters
   customer?: CustomerInput; note?: string
+  /** required for delivery; the fee is read from the area on the server */
+  deliveryAreaId?: number
 }
 
 export interface Settings {
   shopName: string; address: string; phone: string; footer: string
   taxPct: number; servicePct: number
   printerName: string; paperWidth: 80 | 58; logo: string; backupDir: string
+  /** v0.4 flat fee; replaced by delivery areas and kept only so old databases still read */
   deliveryFee: Piasters; kitchenTicket: boolean; kitchenPrinterName: string
   /** admin-editable section titles for the addons and other-items menus */
   addonsTitle: string; itemsTitle: string
@@ -85,4 +90,6 @@ export interface SalesReport {
   addons: SalesRow[]
   items: SalesRow[]
   cashiers: { name: string; orders: number; revenue: Piasters }[]
+  /** paid delivery orders per area, busiest first; orders from before areas existed are «بدون منطقة» */
+  byArea: { name: string; orders: number; fees: Piasters; revenue: Piasters }[]
 }

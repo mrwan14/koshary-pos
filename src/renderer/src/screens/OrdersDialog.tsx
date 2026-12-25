@@ -60,7 +60,7 @@ export function OrdersView({ isAdmin }: { isAdmin: boolean }) {
                   <td className="tabular">{range.from === range.to ? o.createdAt.slice(11, 16) : o.createdAt.slice(5, 16)}</td>
                   <td className="text-sm">{o.lines.map((l) => `${l.qty}× ${l.kind === 'koshary' ? 'كشري ' : ''}${l.name}`).join('، ')}
                     {o.note && <div className="text-lentil">ملاحظة: {o.note}</div>}
-                    {o.type === 'delivery' && <div className="text-muted">{o.customerPhone} · {o.customerAddress}</div>}</td>
+                    {o.type === 'delivery' && <div className="text-muted">{o.deliveryAreaName && <b className="text-ink">{o.deliveryAreaName} · </b>}{o.customerPhone} · {o.customerAddress}</div>}</td>
                   <td>{ORDER_TYPE_LABEL[o.type]}</td>
                   <td className="font-bold tabular">{formatAmount(o.total)}</td>
                   <td className="flex gap-2 py-2 justify-end no-underline">

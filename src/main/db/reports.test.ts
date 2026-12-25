@@ -89,10 +89,10 @@ describe('presetRange', () => {
 
 describe('order-type filter, expenses and net (v0.4)', () => {
   function seedTypes() {
-    repo.setSettings({ deliveryFee: 1000 })
+    const area = repo.createArea({ name: 'المعادي', price: 1000 })
     sell('2026-11-21T12:00:00', [koshary('كبير', 1)], 'dine_in')                     // 45
     sell('2026-11-21T12:10:00', [koshary('وسط', 2)], 'takeaway')                      // 70
-    repo.createOrder({ clientRef: 'dlv' + ++ref, userId: uid, type: 'delivery', received: 1_000_000, lines: [koshary('عائلي', 1)],
+    repo.createOrder({ clientRef: 'dlv' + ++ref, userId: uid, type: 'delivery', received: 1_000_000, lines: [koshary('عائلي', 1)], deliveryAreaId: area.id,
       customer: { phone: '01001234567', address: 'شارع 9' } }, at('2026-11-21T13:00:00'))   // 90 + 10 fee
     const cat = repo.listExpenseCategories().find((c) => c.name === 'خامات')!.id
     const admin = repo.getUser(uid)!
@@ -124,5 +124,36 @@ describe('order-type filter, expenses and net (v0.4)', () => {
   })
   it('rejects an unknown type', () => {
     expect(() => salesReport(repo.db, day, { type: 'drive' as any })).toThrow()
+  })
+})
+
+describe('delivery by area (v0.4.2)', () => {
+  const day = { from: '2026-11-21', to: '2026-11-21' }
+  const deliver = (areaId: number, iso = '2026-11-21T13:00:00') => repo.createOrder({ clientRef: 'area' + ++ref, userId: uid, type: 'delivery', received: 1_000_000,
+    lines: [koshary('وسط', 1)], deliveryAreaId: areaId, customer: { phone: '01001234567', address: 'شارع 9' } }, at(iso))
+
+  it('counts paid delivery orders, fees and sales per area, busiest first', () => {
+    const maadi = repo.createArea({ name: 'المعادي', price: 1000 })
+    const helwan = repo.createArea({ name: 'حلوان', price: 2000 })
+    deliver(maadi.id); deliver(helwan.id); deliver(helwan.id)
+    repo.cancelOrder(deliver(maadi.id).id, uid, 'خطأ')
+    deliver(maadi.id, '2026-11-22T13:00:00') // outside the range
+    sell('2026-11-21T12:00:00', [koshary('كبير', 1)], 'takeaway')
+    expect(salesReport(repo.db, day).byArea).toEqual([
+      { name: 'حلوان', orders: 2, fees: 4000, revenue: 11000 },
+      { name: 'المعادي', orders: 1, fees: 1000, revenue: 4500 }
+    ])
+  })
+
+  it('older delivery orders without an area are grouped as بدون منطقة', () => {
+    const a = repo.createArea({ name: 'المعادي', price: 1000 })
+    const o = deliver(a.id)
+    repo.db.prepare('UPDATE orders SET delivery_area_id = NULL, delivery_area_name = NULL WHERE id = ?').run(o.id)
+    expect(salesReport(repo.db, day).byArea).toEqual([{ name: 'بدون منطقة', orders: 1, fees: 1000, revenue: 4500 }])
+  })
+
+  it('is empty when filtered to another order type', () => {
+    deliver(repo.createArea({ name: 'المعادي', price: 1000 }).id)
+    expect(salesReport(repo.db, day, { type: 'takeaway' }).byArea).toEqual([])
   })
 })

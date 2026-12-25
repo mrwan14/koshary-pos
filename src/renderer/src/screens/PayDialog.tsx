@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Order, OrderType } from '@shared/types'
+import type { MenuEntry, Order, OrderType } from '@shared/types'
 import { changeDue, formatAmount, suggestAmounts, toInputAmount, toPiasters, MAX_RECEIVED } from '@shared/pricing'
 import type { KeyedLine } from '@shared/cart'
 import { api } from '../api'
@@ -7,9 +7,19 @@ import { Button, Icon, Keypad, Modal, toast } from '../components/ui'
 
 type Done = { order: Order; printed: boolean; printError?: string; kitchenPrinted: boolean | null; kitchenError?: string }
 
-export default function PayDialog({ cart, type, total, onPaid, onClose }: {
-  cart: KeyedLine[]; type: OrderType; total: number; onPaid: (o: Order) => void; onClose: () => void
+export default function PayDialog({ cart, type, totalFor, areas, isAdmin, onPaid, onClose }: {
+  cart: KeyedLine[]; type: OrderType
+  /** order total for a given delivery fee (0 for dine-in and takeaway) */
+  totalFor: (deliveryFee: number) => number
+  /** active delivery areas */
+  areas: MenuEntry[]; isAdmin: boolean
+  onPaid: (o: Order) => void; onClose: () => void
 }) {
+  const isDelivery = type === 'delivery'
+  // one area: nothing to choose, so it is picked for the cashier
+  const [areaId, setAreaId] = useState<number | null>(isDelivery && areas.length === 1 ? areas[0].id : null)
+  const area = isDelivery ? areas.find((a) => a.id === areaId) ?? null : null
+  const total = totalFor(area?.price ?? 0)
   const [received, setReceived] = useState(toInputAmount(total))
   const [fresh, setFresh] = useState(true) // first key press replaces the pre-filled amount
   const [busy, setBusy] = useState(false)
@@ -19,8 +29,10 @@ export default function PayDialog({ cart, type, total, onPaid, onClose }: {
   const [name, setName] = useState('')
   const [note, setNote] = useState('')
   const [showNote, setShowNote] = useState(false)
-  const isDelivery = type === 'delivery'
-  const deliveryOk = !isDelivery || (/^\+?[\d\s-]{6,20}$/.test(phone.trim()) && address.trim().length >= 2)
+  const phoneOk = /^\+?[\d\s-]{6,20}$/.test(phone.trim())
+  const addressOk = address.trim().length >= 2
+  const missing = isDelivery ? [!area && 'المنطقة', !phoneOk && 'التليفون', !addressOk && 'العنوان'].filter(Boolean) as string[] : []
+  const deliveryOk = missing.length === 0
   // one id per checkout so a double click / retry never creates two orders
   const clientRef = useRef(crypto.randomUUID())
 
@@ -38,15 +50,21 @@ export default function PayDialog({ cart, type, total, onPaid, onClose }: {
     })
   }
   const setAmount = (p: number) => { setReceived(toInputAmount(p)); setFresh(true) }
+  const pickArea = (a: MenuEntry) => {
+    // keep "exact amount" exact when the fee changes; an amount the cashier typed stays as typed
+    if (receivedP === total) setAmount(totalFor(a.price))
+    setAreaId(a.id)
+  }
 
   const pay = async () => {
     if (busy || change === null || receivedP === null) return
-    if (!deliveryOk) return toast.error('اكتب رقم التليفون والعنوان للتوصيل')
+    if (!deliveryOk) return toast.error(`أكمل بيانات التوصيل: ${missing.join('، ')}`)
     setBusy(true)
     try {
       const r = await api.createOrder({
         clientRef: clientRef.current, type, received: receivedP, lines: cart.map(({ key: _k, ...l }) => l),
-        note: note.trim() || undefined, customer: isDelivery ? { phone, address, name } : undefined
+        note: note.trim() || undefined, customer: isDelivery ? { phone, address, name } : undefined,
+        deliveryAreaId: area?.id
       })
       onPaid(r.order)
       setDone(r)
@@ -73,6 +91,27 @@ export default function PayDialog({ cart, type, total, onPaid, onClose }: {
             <label><span className="block text-sm font-bold mb-1">العنوان *</span>
               <input value={address} onChange={(e) => setAddress(e.target.value)} maxLength={200} placeholder="الشارع، رقم العمارة، الدور، علامة مميزة"
                 className="w-full p-2.5 rounded-lg border-2 border-line focus:border-brand outline-none text-lg bg-surface" /></label>
+            <div className="col-span-3">
+              <span className="block text-sm font-bold mb-1" id="area-label">المنطقة *</span>
+              {areas.length === 0 ? (
+                <p className="rounded-lg bg-danger-soft text-danger font-bold p-2.5" role="alert">
+                  لا توجد مناطق توصيل. {isAdmin ? 'أضفها من لوحة المدير ← مناطق التوصيل.' : 'اطلب من المدير إضافتها.'}
+                </p>
+              ) : (
+                <div role="radiogroup" aria-labelledby="area-label" className="flex flex-wrap gap-2">
+                  {areas.map((a) => {
+                    const on = a.id === areaId
+                    return (
+                      <button key={a.id} type="button" role="radio" aria-checked={on} onClick={() => pickArea(a)}
+                        className={`min-w-28 px-3 py-2 rounded-lg border-2 text-right leading-tight ${on ? 'bg-ink text-white border-ink' : 'bg-surface border-line hover:border-brand'}`}>
+                        <span className="block font-extrabold text-lg">{a.name}</span>
+                        <span className={`block text-sm tabular ${on ? 'text-white/80' : 'text-muted'}`}>{a.price ? `${formatAmount(a.price)} ج.م` : 'مجاناً'}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
           </fieldset>
         )}
         <div className="col-span-2">
@@ -85,6 +124,9 @@ export default function PayDialog({ cart, type, total, onPaid, onClose }: {
           )}
         </div>
         <div className="flex flex-col gap-4">
+          {area && area.price > 0 && (
+            <div className="flex justify-between text-muted -mb-3"><span>منها توصيل {area.name}</span><span className="tabular">{formatAmount(area.price)}</span></div>
+          )}
           <div className="flex justify-between items-baseline">
             <span className="text-xl text-muted">الإجمالي</span>
             <span className="text-4xl font-extrabold tabular">{formatAmount(total)} ج.م</span>
@@ -108,7 +150,7 @@ export default function PayDialog({ cart, type, total, onPaid, onClose }: {
             <span className="text-2xl font-bold">{change === null ? 'المبلغ أقل من الإجمالي' : 'الباقي للعميل'}</span>
             {change !== null && <span className="text-5xl font-extrabold tabular">{formatAmount(change)}</span>}
           </div>
-          {!deliveryOk && <p className="text-danger font-bold -mb-2">اكتب التليفون والعنوان لإكمال طلب التوصيل</p>}
+          {!deliveryOk && <p className="text-danger font-bold -mb-2">لإكمال طلب التوصيل: {missing.join('، ')}</p>}
           <Button type="submit" variant="ok" size="xl" disabled={busy || change === null || !deliveryOk}>
             {busy ? 'جاري الحفظ والطباعة…' : change ? `تأكيد · الباقي ${formatAmount(change)}` : 'تأكيد وطباعة'}
           </Button>

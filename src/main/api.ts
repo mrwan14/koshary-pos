@@ -84,7 +84,7 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
       return session
     }],
 
-    'menu.get': ['user', () => ({ sizes: repo.listSizes(), addons: repo.listAddons(), items: repo.listItems() })],
+    'menu.get': ['user', () => ({ sizes: repo.listSizes(), addons: repo.listAddons(), items: repo.listItems(), areas: repo.listAreas() })],
     'settings.get': ['user', () => repo.getSettings()],
 
     'shift.current': ['user', () => repo.currentShift()],
@@ -163,14 +163,15 @@ export function createApi(repo: Repo, getWindow: () => BrowserWindow, env: AppEn
       const received = Math.max(o.received, Math.ceil(total / 5000) * 5000)
       return receiptHtml({ ...o, service, tax, total, received, change: received - total }, s)
     }],
-    'admin.menu': ['admin', () => ({ sizes: repo.listSizes(true), addons: repo.listAddons(true), items: repo.listItems(true) })],
+    'admin.menu': ['admin', () => ({ sizes: repo.listSizes(true), addons: repo.listAddons(true), items: repo.listItems(true), areas: repo.listAreas(true) })],
     'admin.menu.save': ['admin', ({ table, id, name, price, active }, { user }) => {
-      if (!['sizes', 'addons', 'items'].includes(table)) throw new PosError('قائمة غير صحيحة')
+      if (!['sizes', 'addons', 'items', 'areas'].includes(table)) throw new PosError('قائمة غير صحيحة')
       repo.audit(user.id, 'menu.save', { table, id, name, price, active })
       if (table === 'sizes') {
         if (!id) throw new PosError('لا يمكن إضافة أحجام جديدة')
         return repo.updateSize(id, { name, price, active })
       }
+      if (table === 'areas') return id ? repo.updateArea(id, { name, price, active }) : repo.createArea({ name, price })
       const create = table === 'addons' ? repo.createAddon.bind(repo) : repo.createItem.bind(repo)
       const update = table === 'addons' ? repo.updateAddon.bind(repo) : repo.updateItem.bind(repo)
       return id ? update(id, { name, price, active }) : create({ name, price })

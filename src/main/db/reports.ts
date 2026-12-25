@@ -9,6 +9,7 @@ type Row = Record<string, any>
 // ?1 = from, ?2 = to, ?3 = order type or NULL for all
 const PAID = "o.status = 'paid' AND o.business_date BETWEEN ?1 AND ?2 AND (?3 IS NULL OR o.type = ?3)"
 const TYPES: OrderType[] = ['dine_in', 'takeaway', 'delivery']
+export const NO_AREA = 'بدون منطقة'
 
 export function salesReport(db: DatabaseSync, range: DateRange, opts: { type?: OrderType | null } = {}): SalesReport {
   const { from, to } = range
@@ -52,6 +53,9 @@ export function salesReport(db: DatabaseSync, range: DateRange, opts: { type?: O
     items: rows(`SELECT l.name, SUM(l.qty) AS qty, SUM(l.line_total) AS revenue FROM order_lines l JOIN orders o ON o.id = l.order_id
       WHERE ${PAID} AND l.kind = 'item' GROUP BY l.name ORDER BY qty DESC, l.name`),
     cashiers: all(`SELECT u.name, COUNT(*) AS orders, SUM(o.total) AS revenue FROM orders o JOIN users u ON u.id = o.user_id WHERE ${PAID} GROUP BY u.id ORDER BY revenue DESC`)
-      .map((r) => ({ name: r.name, orders: r.orders, revenue: r.revenue }))
+      .map((r) => ({ name: r.name, orders: r.orders, revenue: r.revenue })),
+    byArea: all(`SELECT COALESCE(o.delivery_area_name, '${NO_AREA}') AS name, COUNT(*) AS orders, SUM(o.delivery_fee) AS fees, SUM(o.total) AS revenue
+      FROM orders o WHERE ${PAID} AND o.type = 'delivery' GROUP BY 1 ORDER BY orders DESC, revenue DESC, name`)
+      .map((r) => ({ name: r.name, orders: r.orders, fees: r.fees, revenue: r.revenue }))
   }
 }

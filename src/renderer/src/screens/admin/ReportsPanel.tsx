@@ -74,6 +74,13 @@ export default function ReportsPanel() {
             {t === 'delivery' && s.deliveryFees > 0 && <p className="text-muted mt-3">منها رسوم توصيل: <b className="text-ink tabular">{money(s.deliveryFees)}</b></p>}
           </Panel>
 
+          {(t === null || t === 'delivery') && report.byArea.length > 0 && (
+            <Panel title="التوصيل حسب المنطقة">
+              <SimpleTable head={['المنطقة', 'الطلبات', 'رسوم التوصيل', 'المبيعات']}
+                rows={report.byArea.map((a) => [a.name, String(a.orders), money(a.fees), money(a.revenue)])} />
+            </Panel>
+          )}
+
           {s.orders === 0 && s.cancelledCount === 0 ? (
             <p className="text-center text-muted text-xl py-10">لا توجد مبيعات {t ? ORDER_TYPE_LABEL[t] : ''} في هذه الفترة</p>
           ) : (

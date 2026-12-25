@@ -57,3 +57,40 @@ describe('migration v1 -> v2 (AC7)', () => {
     expect((db.prepare('SELECT COUNT(*) n FROM expense_categories').get() as any).n).toBe(7)
   })
 })
+
+describe('migration v2 -> v3: delivery areas (v0.4.2)', () => {
+  /** A v0.4 database (schema v2) with a flat delivery fee and one delivery order. */
+  function v04Database(fee: number | null) {
+    const db = new DatabaseSync(':memory:')
+    openDb(db, 2)
+    if (fee !== null) db.prepare("INSERT INTO settings (key, value) VALUES ('deliveryFee', ?)").run(JSON.stringify(fee))
+    db.exec(`
+      INSERT INTO shifts (id, user_id, opened_at, opening_cash) VALUES (1, 1, '2026-12-01 08:00:00', 0);
+      INSERT INTO orders (id, client_ref, daily_no, business_date, created_at, hour, type, subtotal, service, tax, total, received, change, user_id, shift_id, delivery_fee, customer_phone, customer_address)
+        VALUES (1, 'a', 1, '2026-12-01', '2026-12-01 13:00:00', 13, 'delivery', 4500, 0, 0, 6000, 6000, 0, 1, 1, 1500, '0100', 'x');
+    `)
+    return db
+  }
+  const areas = (db: DatabaseSync) => db.prepare('SELECT name, price, active FROM delivery_areas ORDER BY id').all()
+
+  it('turns the old flat fee into one area named عام', () => {
+    const db = openDb(v04Database(1500))
+    expect(areas(db)).toEqual([{ name: 'عام', price: 1500, active: 1 }])
+  })
+
+  it('creates no area when there was no flat fee', () => {
+    expect(areas(openDb(v04Database(0)))).toEqual([])
+    expect(areas(openDb(v04Database(null)))).toEqual([])
+  })
+
+  it('keeps old orders, with no area', () => {
+    const db = openDb(v04Database(1500))
+    expect(db.prepare('SELECT delivery_fee, delivery_area_id, delivery_area_name FROM orders').all())
+      .toEqual([{ delivery_fee: 1500, delivery_area_id: null, delivery_area_name: null }])
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  })
+
+  it('a fresh install has no areas', () => {
+    expect(areas(openDb(new DatabaseSync(':memory:')))).toEqual([])
+  })
+})

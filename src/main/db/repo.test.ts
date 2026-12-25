@@ -198,20 +198,23 @@ describe('delivery and kitchen note (v0.4)', () => {
     expect(() => repo.createOrder({ ...base(), clientRef: 'd3', type: 'delivery', customer: { phone: 'abc', address: 'شارع 9' } }, at('2026-11-21T12:00:00'))).toThrow(/التليفون/)
   })
 
-  it('delivery saves customer details and the fee from settings (untaxed, no service)', () => {
-    repo.setSettings({ deliveryFee: 1500, taxPct: 14, servicePct: 12 })
-    const o = repo.createOrder({ ...base(), clientRef: 'd4', type: 'delivery', customer: { name: ' محمد ', phone: '0100 123 4567', address: 'شارع 9، المعادي' } }, at('2026-11-21T12:00:00'))
+  it('delivery saves customer details and the fee of the chosen area (untaxed, no service)', () => {
+    repo.setSettings({ taxPct: 14, servicePct: 12 })
+    const area = repo.createArea({ name: 'المعادي', price: 1500 })
+    const o = repo.createOrder({ ...base(), clientRef: 'd4', type: 'delivery', deliveryAreaId: area.id, customer: { name: ' محمد ', phone: '0100 123 4567', address: 'شارع 9، المعادي' } }, at('2026-11-21T12:00:00'))
     const unit = o.lines[0].lineTotal
     expect(o.type).toBe('delivery')
     expect(o.deliveryFee).toBe(1500)
+    expect([o.deliveryAreaId, o.deliveryAreaName]).toEqual([area.id, 'المعادي'])
     expect(o.service).toBe(0)
     expect(o.total).toBe(unit + Math.round(unit * 0.14) + 1500)
     expect([o.customerName, o.customerPhone, o.customerAddress]).toEqual(['محمد', '0100 123 4567', 'شارع 9، المعادي'])
   })
 
   it('customer details are dropped for non-delivery orders', () => {
-    const o = repo.createOrder({ ...base(), clientRef: 'd5', type: 'takeaway', customer: { phone: '0100', address: 'x' } }, at('2026-11-21T12:00:00'))
-    expect([o.customerPhone, o.customerAddress, o.deliveryFee]).toEqual([null, null, 0])
+    const area = repo.createArea({ name: 'المعادي', price: 1500 })
+    const o = repo.createOrder({ ...base(), clientRef: 'd5', type: 'takeaway', deliveryAreaId: area.id, customer: { phone: '0100', address: 'x' } }, at('2026-11-21T12:00:00'))
+    expect([o.customerPhone, o.customerAddress, o.deliveryFee, o.deliveryAreaId, o.deliveryAreaName]).toEqual([null, null, 0, null, null])
   })
 
   it('kitchen note is trimmed, optional, and limited to 120 characters', () => {
@@ -234,6 +237,54 @@ describe('delivery and kitchen note (v0.4)', () => {
     expect(() => repo.setSettings({ addonsTitle: '   ' })).toThrow(PosError)
     expect(() => repo.setSettings({ itemsTitle: 'x'.repeat(41) })).toThrow(PosError)
     expect(() => repo.setSettings({ itemsTitle: 5 as unknown as string })).toThrow(PosError)
+  })
+})
+
+describe('delivery areas (v0.4.2)', () => {
+  beforeEach(() => { repo.openShift(adminId(), 0) })
+  const customer = { phone: '01001234567', address: 'شارع 9' }
+  const deliver = (clientRef: string, deliveryAreaId?: number) =>
+    repo.createOrder({ userId: adminId(), lines: [largeOnions(1)], received: 100000, clientRef, type: 'delivery', customer, deliveryAreaId }, at('2026-11-21T12:00:00'))
+
+  it('admin creates, lists and deactivates areas; the cashier list only has active ones', () => {
+    const a = repo.createArea({ name: ' المعادي ', price: 1500 })
+    const b = repo.createArea({ name: 'حلوان', price: 2500 })
+    expect(repo.listAreas().map((x) => [x.name, x.price])).toEqual([['المعادي', 1500], ['حلوان', 2500]])
+    repo.updateArea(b.id, { active: false })
+    expect(repo.listAreas().map((x) => x.id)).toEqual([a.id])
+    expect(repo.listAreas(true).map((x) => x.id)).toEqual([a.id, b.id])
+  })
+
+  it('rejects an area without a name or with a bad fee; a free area is allowed', () => {
+    expect(() => repo.createArea({ name: '  ', price: 1000 })).toThrow(PosError)
+    expect(() => repo.createArea({ name: 'x', price: -1 })).toThrow(PosError)
+    expect(() => repo.createArea({ name: 'x', price: 1.5 })).toThrow(PosError)
+    expect(repo.createArea({ name: 'جنب المحل', price: 0 }).price).toBe(0)
+  })
+
+  it('a delivery order needs an area', () => {
+    expect(() => deliver('a1')).toThrow(/منطقة التوصيل/)
+    expect(() => deliver('a2', 9999)).toThrow(/منطقة التوصيل/)
+  })
+
+  it('refuses an area that was switched off', () => {
+    const a = repo.createArea({ name: 'المعادي', price: 1500 })
+    repo.updateArea(a.id, { active: false })
+    // the cashier did pick one, so say it is no longer available rather than "pick an area"
+    expect(() => deliver('a3', a.id)).toThrow('منطقة التوصيل لم تعد متاحة، اختر منطقة أخرى')
+  })
+
+  it('the fee always comes from the area, not the old flat setting', () => {
+    repo.setSettings({ deliveryFee: 9900 })
+    const a = repo.createArea({ name: 'المعادي', price: 1500 })
+    expect(deliver('a4', a.id).deliveryFee).toBe(1500)
+  })
+
+  it('an order keeps the area name and fee it was sold with after the area changes', () => {
+    const a = repo.createArea({ name: 'المعادي', price: 1500 })
+    const o = deliver('a5', a.id)
+    repo.updateArea(a.id, { name: 'المعادي الجديدة', price: 2000 })
+    expect(repo.getOrder(o.id)).toMatchObject({ deliveryAreaName: 'المعادي', deliveryFee: 1500 })
   })
 })
 

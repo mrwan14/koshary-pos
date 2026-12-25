@@ -49,7 +49,7 @@ export function receiptHtml(o: Order, s: Settings): string {
   const body = `<hr><div class="c">طلب رقم</div><div class="no">#${o.dailyNo}</div>
 <div class="c">${ORDER_TYPE_LABEL[o.type] ?? ''}${o.status === 'cancelled' ? ' — ملغي' : ''}</div>
 <table>${row('التاريخ', esc(o.createdAt))}${row('الكاشير', esc(o.userName))}</table>
-${o.type === 'delivery' ? `<hr><table>${o.customerName ? row('العميل', esc(o.customerName)) : ''}${row('التليفون', esc(o.customerPhone))}</table><div>العنوان: ${esc(o.customerAddress)}</div>` : ''}
+${o.type === 'delivery' ? `<hr><table>${o.deliveryAreaName ? row('المنطقة', esc(o.deliveryAreaName)) : ''}${o.customerName ? row('العميل', esc(o.customerName)) : ''}${row('التليفون', esc(o.customerPhone))}</table><div>العنوان: ${esc(o.customerAddress)}</div>` : ''}
 <hr><table>${lines}</table>${o.note ? `<div class="add">ملاحظة: ${esc(o.note)}</div>` : ''}<hr><table>
 ${o.service || o.tax || o.deliveryFee ? row('المجموع', money(o.subtotal)) : ''}
 ${o.service ? row('خدمة', money(o.service)) : ''}${o.tax ? row('ضريبة', money(o.tax)) : ''}${o.deliveryFee ? row('خدمة التوصيل', money(o.deliveryFee)) : ''}
@@ -78,7 +78,7 @@ export function sampleOrder(): Order {
     id: 0, dailyNo: 12, businessDate: '', createdAt: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`,
     type: 'takeaway', subtotal: 14500, service: 0, tax: 0, total: 14500, received: 20000, change: 5500, status: 'paid',
     userId: 0, userName: 'أحمد', shiftId: 0, cancelReason: null,
-    deliveryFee: 0, customerName: null, customerPhone: null, customerAddress: null, note: null,
+    deliveryFee: 0, customerName: null, customerPhone: null, customerAddress: null, note: null, deliveryAreaId: null, deliveryAreaName: null,
     lines: [
       { kind: 'koshary', refId: 0, name: 'كبير', unitPrice: 4500, qty: 2, lineTotal: 11000, addons: [{ id: 0, name: 'بصل مقرمش', price: 1000 }] },
       { kind: 'koshary', refId: 0, name: 'وسط', unitPrice: 3500, qty: 1, lineTotal: 3500, addons: [] }
@@ -107,7 +107,7 @@ export function kitchenHtml(o: Order, s: Settings): string {
   .note { margin-top: 2mm; border: 2px solid #000; padding: 1.5mm 2mm; font-size: 1.2em; }
 </style></head><body>
 <div class="head"><span class="no">#${o.dailyNo}</span><span class="type">${ORDER_TYPE_LABEL[o.type] ?? ''}</span></div>
-<div class="time">${esc(o.createdAt.slice(11, 16))} · المطبخ</div>
+<div class="time">${esc(o.createdAt.slice(11, 16))} · المطبخ${o.type === 'delivery' && o.deliveryAreaName ? ` · ${esc(o.deliveryAreaName)}` : ''}</div>
 ${items}
 ${o.note ? `<div class="note">ملاحظة: ${esc(o.note)}</div>` : ''}
 </body></html>`

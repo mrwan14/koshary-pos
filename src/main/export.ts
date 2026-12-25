@@ -14,7 +14,8 @@ function sheet(wb: ExcelJS.Workbook, name: string, headers: string[], rows: (str
   return ws
 }
 
-const FIXED_SHEETS = ['ملخص', 'حسب اليوم', 'الأحجام', 'حسب الساعة', 'الكاشير', 'الطلبات', 'المصروفات', 'الورديات']
+const AREAS_SHEET = 'مناطق التوصيل'
+const FIXED_SHEETS = ['ملخص', 'حسب اليوم', 'الأحجام', 'حسب الساعة', 'الكاشير', AREAS_SHEET, 'الطلبات', 'المصروفات', 'الورديات']
 
 /** An admin-written title as an Excel sheet name: no : \ / ? * [ ], no edge apostrophes, ≤31 chars,
  *  and unique; otherwise the stock name. */
@@ -50,10 +51,11 @@ export async function buildWorkbook(r: SalesReport, orders: Order[], extra: { ex
   sheet(wb, itemsSheet, ['الصنف', 'الكمية', 'المبيعات (ج.م)'], rowsOf(r.items))
   sheet(wb, 'حسب الساعة', ['الساعة', 'عدد الطلبات', 'المبيعات (ج.م)'], r.byHour.filter((h) => h.orders).map((h) => [HOURS(h.hour), h.orders, egp(h.revenue)]))
   sheet(wb, 'الكاشير', ['الكاشير', 'عدد الطلبات', 'المبيعات (ج.م)'], r.cashiers.map((c) => [c.name, c.orders, egp(c.revenue)]))
+  if (r.byArea.length) sheet(wb, AREAS_SHEET, ['المنطقة', 'عدد الطلبات', 'رسوم التوصيل (ج.م)', 'المبيعات (ج.م)'], r.byArea.map((a) => [a.name, a.orders, egp(a.fees), egp(a.revenue)]))
   sheet(wb, 'الطلبات',
     ['رقم اليوم', 'التاريخ والوقت', 'النوع', 'الأصناف', 'الإجمالي (ج.م)', 'الحالة', 'الكاشير', 'سبب الإلغاء'],
     [...orders].reverse().map((o) => [
-      o.dailyNo, o.createdAt, ORDER_TYPE_LABEL[o.type] ?? o.type,
+      o.dailyNo, o.createdAt, `${ORDER_TYPE_LABEL[o.type] ?? o.type}${o.deliveryAreaName ? ` — ${o.deliveryAreaName}` : ''}`,
       o.lines.map((l) => `${l.qty}× ${l.kind === 'koshary' ? 'كشري ' : ''}${l.name}${l.addons.length ? ` (+${l.addons.map((a) => a.name).join(' +')})` : ''}`).join('، '),
       egp(o.total), o.status === 'paid' ? 'مدفوع' : 'ملغي', o.userName, o.cancelReason ?? ''
     ]),

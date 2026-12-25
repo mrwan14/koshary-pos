@@ -9,7 +9,7 @@ import ExpensesPanel from './admin/ExpensesPanel'
 import StockPanel from './admin/StockPanel'
 import { OrdersView } from './OrdersDialog'
 
-type Section = 'reports' | 'shifts' | 'orders' | 'expenses' | 'stock' | 'menu' | 'users' | 'shop' | 'printer' | 'backup'
+type Section = 'reports' | 'shifts' | 'orders' | 'expenses' | 'stock' | 'menu' | 'areas' | 'users' | 'shop' | 'printer' | 'backup'
 const SECTIONS: { id: Section; label: string; hint: string; icon: keyof typeof Icon; group: 'ops' | 'settings' }[] = [
   { id: 'reports', label: 'التقارير', hint: 'المبيعات والمصروفات والصافي حسب نوع الطلب', icon: 'chart', group: 'ops' },
   { id: 'shifts', label: 'الورديات', hint: 'دخل كل كاشير وفرق الدرج', icon: 'clock', group: 'ops' },
@@ -17,8 +17,9 @@ const SECTIONS: { id: Section; label: string; hint: string; icon: keyof typeof I
   { id: 'expenses', label: 'المصروفات', hint: 'تسجيل ومراجعة المصروفات', icon: 'wallet', group: 'ops' },
   { id: 'stock', label: 'المخزن', hint: 'الكميات والاستلام والصرف', icon: 'box', group: 'ops' },
   { id: 'menu', label: 'الأسعار والإضافات', hint: 'أحجام الكشري، الإضافات، المشروبات', icon: 'menu', group: 'settings' },
+  { id: 'areas', label: 'مناطق التوصيل', hint: 'المناطق ورسوم التوصيل لكل منطقة', icon: 'pin', group: 'settings' },
   { id: 'users', label: 'الموظفون', hint: 'الكاشيرية والمديرين والأرقام السرية', icon: 'users', group: 'settings' },
-  { id: 'shop', label: 'المحل والإيصال', hint: 'الاسم، اللوجو، الضريبة، التوصيل', icon: 'store', group: 'settings' },
+  { id: 'shop', label: 'المحل والإيصال', hint: 'الاسم، اللوجو، الضريبة والخدمة', icon: 'store', group: 'settings' },
   { id: 'printer', label: 'الطابعات', hint: 'طابعة الإيصال وطابعة المطبخ', icon: 'print', group: 'settings' },
   { id: 'backup', label: 'النسخ الاحتياطي', hint: 'حفظ واسترجاع البيانات', icon: 'db', group: 'settings' }
 ]
@@ -75,6 +76,7 @@ export default function AdminPage({ user, onClose, initial = 'reports' }: { user
             {section === 'expenses' && <ExpensesPanel />}
             {section === 'stock' && <StockPanel />}
             {section === 'menu' && <MenuSection setDirty={markDirty} />}
+            {section === 'areas' && <MenuSection setDirty={markDirty} areasOnly />}
             {section === 'users' && <UsersSection me={user} />}
             {section === 'shop' && <ShopSection setDirty={markDirty} />}
             {section === 'printer' && <PrinterSection />}
@@ -111,7 +113,7 @@ function SaveBar({ count, busy, onSave, onDiscard }: { count: number; busy: bool
 }
 
 // ======================= menu =======================
-type Table = 'sizes' | 'addons' | 'items'
+type Table = 'sizes' | 'addons' | 'items' | 'areas'
 type Titles = Pick<Settings, 'addonsTitle' | 'itemsTitle'>
 type Row = { key: string; table: Table; id?: number; name: string; price: string; active: boolean; orig?: MenuEntry }
 
@@ -119,7 +121,9 @@ const toRows = (table: Table, list: MenuEntry[]): Row[] =>
   list.map((e) => ({ key: `${table}-${e.id}`, table, id: e.id, name: e.name, price: toInputAmount(e.price), active: e.active, orig: e }))
 const isDirty = (r: Row) => !r.orig || r.name !== r.orig.name || r.price !== toInputAmount(r.orig.price) || r.active !== r.orig.active
 
-function MenuSection({ setDirty }: { setDirty: (d: boolean) => void }) {
+/** The menu tables, or (areasOnly) the delivery areas: the same name / price / on-off editor. */
+function MenuSection({ setDirty, areasOnly = false }: { setDirty: (d: boolean) => void; areasOnly?: boolean }) {
+  const rowsOf = (m: Menu): Row[] => areasOnly ? toRows('areas', m.areas) : [...toRows('sizes', m.sizes), ...toRows('addons', m.addons), ...toRows('items', m.items)]
   const [rows, setRows] = useState<Row[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -130,7 +134,7 @@ function MenuSection({ setDirty }: { setDirty: (d: boolean) => void }) {
   const load = async () => {
     try {
       const [m, st]: [Menu, Settings] = await Promise.all([api.adminMenu(), api.settings()])
-      setRows([...toRows('sizes', m.sizes), ...toRows('addons', m.addons), ...toRows('items', m.items)])
+      setRows(rowsOf(m))
       const t = { addonsTitle: st.addonsTitle, itemsTitle: st.itemsTitle }
       setTitles(t); setSavedTitles(t)
       setErrors({})
@@ -172,7 +176,7 @@ function MenuSection({ setDirty }: { setDirty: (d: boolean) => void }) {
       // keep the failed edits on screen, refresh the rest
       const failed = rows.filter((r) => errs[r.key])
       const m = await api.adminMenu()
-      const fresh = [...toRows('sizes', m.sizes), ...toRows('addons', m.addons), ...toRows('items', m.items)]
+      const fresh = rowsOf(m)
       setRows([...fresh.map((f) => failed.find((x) => x.key === f.key) ?? f), ...failed.filter((x) => !x.orig)])
       setErrors(errs)
     } else {
@@ -194,9 +198,13 @@ function MenuSection({ setDirty }: { setDirty: (d: boolean) => void }) {
     ) : title
     return (
       <Card title={heading} sub={sub} action={canAdd && <Button variant="ghost" onClick={() => addRow(t)}><span className="flex items-center gap-1"><Icon.plus />إضافة</span></Button>}>
-        {list.length === 0 ? <p className="text-muted py-3">لا يوجد شيء بعد — اضغط «إضافة».</p> : (
+        {list.length === 0 ? (
+          t === 'areas'
+            ? <div className="py-3"><p className="font-bold">لا توجد مناطق توصيل بعد.</p><p className="text-muted">اضغط «إضافة» واكتب اسم المنطقة ورسم التوصيل لها. بدون مناطق لا يستطيع الكاشير عمل طلب توصيل.</p></div>
+            : <p className="text-muted py-3">لا يوجد شيء بعد — اضغط «إضافة».</p>
+        ) : (
           <table className="w-full">
-            <thead><tr className="text-muted text-right text-sm"><th className="pb-2 font-bold">الاسم</th><th className="pb-2 font-bold w-40">السعر (ج.م)</th><th className="pb-2 font-bold w-24 text-center">متاح للبيع</th><th className="w-10" /></tr></thead>
+            <thead><tr className="text-muted text-right text-sm"><th className="pb-2 font-bold">{t === 'areas' ? 'المنطقة' : 'الاسم'}</th><th className="pb-2 font-bold w-40">{t === 'areas' ? 'رسم التوصيل (ج.م)' : 'السعر (ج.م)'}</th><th className="pb-2 font-bold w-24 text-center">{t === 'areas' ? 'متاحة' : 'متاح للبيع'}</th><th className="w-10" /></tr></thead>
             <tbody>
               {list.map((r) => {
                 const d = isDirty(r)
@@ -226,6 +234,12 @@ function MenuSection({ setDirty }: { setDirty: (d: boolean) => void }) {
     )
   }
 
+  if (areasOnly) return (
+    <>
+      {table('areas', 'مناطق التوصيل', 'يختار الكاشير المنطقة عند طلب التوصيل، ويُضاف رسمها على الطلب بدون ضريبة. أوقف المنطقة بدل حذفها، فالطلبات القديمة تحتفظ باسمها.', true)}
+      <SaveBar count={changeCount} busy={busy} onSave={save} onDiscard={load} />
+    </>
+  )
   return (
     <>
       {table('sizes', 'أحجام الكشري', 'الأحجام الأربعة الثابتة — غيّر السعر أو أوقف حجماً لا تبيعه.', false)}
@@ -335,7 +349,7 @@ function ShopSection({ setDirty }: { setDirty: (d: boolean) => void }) {
   const [busy, setBusy] = useState(false)
   useEffect(() => { api.settings().then((x) => { setSaved(x); setS(x) }).catch((e) => toast.error(e.message)) }, [])
 
-  const keys = ['shopName', 'address', 'phone', 'footer', 'taxPct', 'servicePct', 'logo', 'paperWidth', 'deliveryFee'] as const
+  const keys = ['shopName', 'address', 'phone', 'footer', 'taxPct', 'servicePct', 'logo', 'paperWidth'] as const
   const changed = s && saved ? keys.filter((k) => s[k] !== saved[k]).length : 0
   useEffect(() => { setDirty(changed > 0) }, [changed, setDirty])
 
@@ -358,7 +372,7 @@ function ShopSection({ setDirty }: { setDirty: (d: boolean) => void }) {
   const save = async () => {
     setBusy(true)
     try {
-      const out = await api.saveSettings({ shopName: s.shopName, address: s.address, phone: s.phone, footer: s.footer, taxPct: s.taxPct, servicePct: s.servicePct, logo: s.logo, paperWidth: s.paperWidth, deliveryFee: s.deliveryFee })
+      const out = await api.saveSettings({ shopName: s.shopName, address: s.address, phone: s.phone, footer: s.footer, taxPct: s.taxPct, servicePct: s.servicePct, logo: s.logo, paperWidth: s.paperWidth })
       setSaved(out); setS(out); toast.ok('تم الحفظ')
     } catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
   }
@@ -386,10 +400,6 @@ function ShopSection({ setDirty }: { setDirty: (d: boolean) => void }) {
               </div>
             </div>
           </div>
-        </Card>
-        <Card title="التوصيل" sub="تُضاف على طلبات التوصيل فقط، بدون ضريبة.">
-          <label className="block max-w-xs"><span className="block font-bold mb-1">رسوم التوصيل (ج.م)</span>
-            <input value={toInputAmount(s.deliveryFee)} inputMode="decimal" onChange={(e) => { const p = toPiasters(e.target.value.replace(/[^\d.]/g, '') || '0'); if (p !== null) set({ deliveryFee: p }) }} className={`${field} tabular`} /></label>
         </Card>
         <Card title="الضريبة والخدمة" sub="الخدمة على طلبات الصالة فقط، والضريبة على كل الطلبات. اتركها صفر لو مش بتضيفها.">
           <div className="grid grid-cols-2 gap-4">

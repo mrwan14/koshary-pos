@@ -13,7 +13,7 @@ async function call<T>(method: string, args?: unknown): Promise<T> {
   return r.data as T
 }
 
-export interface Menu { sizes: MenuEntry[]; addons: MenuEntry[]; items: MenuEntry[] }
+export interface Menu { sizes: MenuEntry[]; addons: MenuEntry[]; items: MenuEntry[]; areas: MenuEntry[] }
 export interface PrintResult { printed: boolean; printError?: string; kitchenPrinted: boolean | null; kitchenError?: string }
 
 export const api = {
@@ -31,7 +31,7 @@ export const api = {
   handoverShift: (countedCash: number) => call<Shift>('shift.handover', { countedCash }),
   listShifts: (from: string, to: string, userId?: number) => call<ZReport[]>('shift.list', { from, to, userId }),
   printShift: (id: number) => call<boolean>('shift.print', { id }),
-  createOrder: (input: { clientRef: string; type: OrderType; lines: CartLine[]; received: number; customer?: CustomerInput; note?: string }) =>
+  createOrder: (input: { clientRef: string; type: OrderType; lines: CartLine[]; received: number; customer?: CustomerInput; note?: string; deliveryAreaId?: number }) =>
     call<{ order: Order } & PrintResult>('order.create', input),
   nextNumber: () => call<number>('order.nextNumber'),
   todayOrders: () => call<Order[]>('order.listToday'),
@@ -39,7 +39,7 @@ export const api = {
   cancelOrder: (id: number, adminPin: string, reason: string) => call<Order>('order.cancel', { id, adminPin, reason }),
   printers: () => call<{ name: string; displayName: string; isDefault: boolean }[]>('printer.list'),
   adminMenu: () => call<Menu>('admin.menu'),
-  saveMenu: (p: { table: 'sizes' | 'addons' | 'items'; id?: number; name: string; price: number; active?: boolean }) => call<MenuEntry>('admin.menu.save', p),
+  saveMenu: (p: { table: 'sizes' | 'addons' | 'items' | 'areas'; id?: number; name: string; price: number; active?: boolean }) => call<MenuEntry>('admin.menu.save', p),
   users: () => call<User[]>('admin.users'),
   saveUser: (p: { id?: number; name: string; role: 'admin' | 'cashier'; active?: boolean; pin?: string }) => call<User>('admin.users.save', p),
   listOrders: (from: string, to: string) => call<Order[]>('order.list', { from, to }),

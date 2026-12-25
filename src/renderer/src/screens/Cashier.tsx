@@ -36,7 +36,11 @@ export default function Cashier({ user, shift, onLogout }: { user: User; shift: 
   const refreshStock = useCallback(() => { if (!isAdmin) return; api.stockItems().then((l) => setLowStock(l.filter((i) => i.low).length)).catch(() => {}) }, [isAdmin])
   useEffect(() => { load(); refreshNext(); refreshStock() }, [load, refreshNext, refreshStock])
 
-  const totals = useMemo(() => computeTotals(cart.lines, { taxPct: settings?.taxPct ?? 0, servicePct: settings?.servicePct ?? 0 }, { type, deliveryFee: settings?.deliveryFee ?? 0 }), [cart.lines, settings, type])
+  // the delivery fee depends on the area, which is picked in the pay dialog
+  const totalFor = useCallback((deliveryFee: number) =>
+    computeTotals(cart.lines, { taxPct: settings?.taxPct ?? 0, servicePct: settings?.servicePct ?? 0 }, { type, deliveryFee }), [cart.lines, settings, type])
+  const totals = useMemo(() => totalFor(0), [totalFor])
+  const isDelivery = type === 'delivery'
   const selected = cart.lines.find((l) => l.key === cart.selected)
   const itemCount = cart.lines.reduce((a, l) => a + l.qty, 0)
 
@@ -233,12 +237,12 @@ export default function Cashier({ user, shift, onLogout }: { user: User; shift: 
           )}
 
           <div className="border-t border-line p-3 flex flex-col gap-2">
-            {(totals.service > 0 || totals.tax > 0 || totals.deliveryFee > 0) && (
+            {(totals.service > 0 || totals.tax > 0 || (isDelivery && cart.lines.length > 0)) && (
               <div className="text-muted flex flex-col gap-0.5">
                 <div className="flex justify-between"><span>المجموع</span><span className="tabular">{formatAmount(totals.subtotal)}</span></div>
                 {totals.service > 0 && <div className="flex justify-between"><span>خدمة {settings?.servicePct}%</span><span className="tabular">{formatAmount(totals.service)}</span></div>}
                 {totals.tax > 0 && <div className="flex justify-between"><span>ضريبة {settings?.taxPct}%</span><span className="tabular">{formatAmount(totals.tax)}</span></div>}
-                {totals.deliveryFee > 0 && <div className="flex justify-between"><span>خدمة التوصيل</span><span className="tabular">{formatAmount(totals.deliveryFee)}</span></div>}
+                {isDelivery && <div className="flex justify-between"><span>خدمة التوصيل</span><span>{menu?.areas.length ? 'حسب المنطقة' : 'لا توجد مناطق'}</span></div>}
               </div>
             )}
             <div className="flex justify-between items-baseline">
@@ -253,7 +257,8 @@ export default function Cashier({ user, shift, onLogout }: { user: User; shift: 
         </aside>
       </div>
 
-      {dialog === 'pay' && <PayDialog cart={cart.lines} type={type} total={totals.total} onPaid={onPaid} onClose={() => setDialog(null)} />}
+      {dialog === 'pay' && <PayDialog cart={cart.lines} type={type} totalFor={(fee) => totalFor(fee).total} areas={menu?.areas ?? []} isAdmin={isAdmin}
+        onPaid={onPaid} onClose={() => setDialog(null)} />}
       {dialog === 'orders' && <OrdersDialog isAdmin={false} onClose={() => { setDialog(null); refreshNext() }} />}
       {dialog === 'close' && <CloseShiftDialog onClose={() => setDialog(null)} onClosed={onLogout} />}
       {dialog === 'expense' && <ExpenseDialog isAdmin={isAdmin} onClose={() => setDialog(null)} />}

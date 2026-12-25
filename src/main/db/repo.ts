@@ -15,7 +15,7 @@ export class PosError extends Error {
 }
 
 type Row = Record<string, any>
-type MenuTable = 'sizes' | 'addons' | 'items'
+type MenuTable = 'sizes' | 'addons' | 'items' | 'delivery_areas'
 
 const pad = (n: number) => String(n).padStart(2, '0')
 export const localDateTime = (d: Date) => `${localDate(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
@@ -97,6 +97,9 @@ export class Repo {
   listItems(all = false) { return this.listMenu('items', all) }
   createItem(e: { name: string; price: number }) { return this.createMenu('items', e) }
   updateItem(id: number, p: Partial<MenuEntry>) { return this.updateMenu('items', id, p) }
+  listAreas(all = false) { return this.listMenu('delivery_areas', all) }
+  createArea(e: { name: string; price: number }) { return this.createMenu('delivery_areas', e) }
+  updateArea(id: number, p: Partial<MenuEntry>) { return this.updateMenu('delivery_areas', id, p) }
 
   // ---------- users ----------
   listUsers(): User[] {
@@ -327,15 +330,23 @@ export class Repo {
       const shift = this.ownShift(input.userId)
       const lines = this.priceLines(input.lines)
       const s = this.getSettings()
-      const t = computeTotals(lines, { taxPct: s.taxPct, servicePct: s.servicePct }, { type: input.type, deliveryFee: s.deliveryFee })
+      let area: Row | null = null
+      if (input.type === 'delivery') {
+        if (input.deliveryAreaId == null) throw new PosError('اختر منطقة التوصيل')
+        const id = Number(input.deliveryAreaId)
+        area = Number.isInteger(id) ? (this.db.prepare('SELECT * FROM delivery_areas WHERE id = ? AND active = 1').get(id) as Row | undefined) ?? null : null
+        // picked in the pay dialog, then switched off or removed by the admin before paying
+        if (!area) throw new PosError('منطقة التوصيل لم تعد متاحة، اختر منطقة أخرى')
+      }
+      const t = computeTotals(lines, { taxPct: s.taxPct, servicePct: s.servicePct }, { type: input.type, deliveryFee: area?.price ?? 0 })
       if (input.received < t.total) throw new PosError('المبلغ المستلم أقل من الإجمالي')
       const date = localDate(now)
       const { n } = this.db.prepare('SELECT COALESCE(MAX(daily_no), 0) + 1 AS n FROM orders WHERE business_date = ?').get(date) as { n: number }
       const r = this.db.prepare(`INSERT INTO orders (client_ref, daily_no, business_date, created_at, hour, type, subtotal, service, tax, total, received, change, user_id, shift_id,
-          delivery_fee, customer_name, customer_phone, customer_address, note)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          delivery_fee, customer_name, customer_phone, customer_address, note, delivery_area_id, delivery_area_name)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(input.clientRef, n, date, localDateTime(now), now.getHours(), input.type, t.subtotal, t.service, t.tax, t.total, input.received, input.received - t.total, input.userId, shift.id,
-          t.deliveryFee, customer?.name ?? null, customer?.phone ?? null, customer?.address ?? null, note)
+          t.deliveryFee, customer?.name ?? null, customer?.phone ?? null, customer?.address ?? null, note, area?.id ?? null, area?.name ?? null)
       const orderId = Number(r.lastInsertRowid)
       const insLine = this.db.prepare('INSERT INTO order_lines (order_id, kind, ref_id, name, unit_price, qty, line_total) VALUES (?, ?, ?, ?, ?, ?, ?)')
       const insAddon = this.db.prepare('INSERT INTO order_line_addons (line_id, addon_id, name, price) VALUES (?, ?, ?, ?)')
@@ -353,7 +364,8 @@ export class Repo {
       id: r.id, dailyNo: r.daily_no, businessDate: r.business_date, createdAt: r.created_at, type: r.type,
       subtotal: r.subtotal, service: r.service, tax: r.tax, total: r.total, received: r.received, change: r.change,
       status: r.status, userId: r.user_id, userName: r.user_name, shiftId: r.shift_id, cancelReason: r.cancel_reason, lines,
-      deliveryFee: r.delivery_fee ?? 0, customerName: r.customer_name ?? null, customerPhone: r.customer_phone ?? null, customerAddress: r.customer_address ?? null, note: r.note ?? null
+      deliveryFee: r.delivery_fee ?? 0, customerName: r.customer_name ?? null, customerPhone: r.customer_phone ?? null, customerAddress: r.customer_address ?? null, note: r.note ?? null,
+      deliveryAreaId: r.delivery_area_id ?? null, deliveryAreaName: r.delivery_area_name ?? null
     }
   }
 

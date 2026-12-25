@@ -38,6 +38,23 @@ describe('buildWorkbook', () => {
     expect(orders.getRow(2).getCell(1).value).toBe(1) // daily number
   })
 
+  it('v0.4.2: adds a delivery areas sheet only when there were delivery orders', async () => {
+    const repo = new Repo(openDb(new DatabaseSync(':memory:')))
+    const uid = repo.verifyPin('0000')!.id
+    repo.openShift(uid, 0, new Date('2026-11-21T08:00:00'))
+    const size = repo.listSizes().find((s) => s.name === 'كبير')!
+    const area = repo.createArea({ name: 'المعادي', price: 1500 })
+    repo.createOrder({ clientRef: 'd', userId: uid, type: 'delivery', received: 100000, deliveryAreaId: area.id, customer: { phone: '01001234567', address: 'شارع 9' },
+      lines: [{ kind: 'koshary', refId: size.id, name: size.name, unitPrice: size.price, addons: [], qty: 1 }] }, new Date('2026-11-21T13:00:00'))
+    const range = { from: '2026-11-21', to: '2026-11-21' }
+    const buf = await buildWorkbook(salesReport(repo.db, range), repo.listOrders(range), { expenses: [], shifts: [] })
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(buf as any)
+    const ws = wb.getWorksheet('مناطق التوصيل')!
+    expect(ws.getRow(2).values).toEqual([, 'المعادي', 1, 15, 60])
+    expect(wb.getWorksheet('الطلبات')!.getRow(2).getCell(3).value).toBe('توصيل — المعادي')
+  })
+
   const emptyBook = async (titles: { addonsTitle: string; itemsTitle: string }) => {
     const repo = new Repo(openDb(new DatabaseSync(':memory:')))
     const range = { from: '2026-11-21', to: '2026-11-21' }
