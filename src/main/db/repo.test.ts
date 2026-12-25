@@ -129,6 +129,14 @@ describe('orders', () => {
     expect(() => repo.createOrder({ ...base, clientRef: '4', lines: [largeOnions(1)], received: 1 }, at('2026-11-21T12:00:00'))).toThrow(PosError)
   })
 
+  it('sells other items on their own, without any koshary (e.g. one water bottle)', () => {
+    const water = repo.createItem({ name: 'مياه', price: 1000 })
+    const line: CartLine = { kind: 'item', refId: water.id, name: 'مياه', unitPrice: 1000, addons: [], qty: 1 }
+    const o = repo.createOrder({ clientRef: 'w1', userId: adminId(), type: 'takeaway', lines: [line], received: 1000 }, at('2026-11-21T12:00:00'))
+    expect(o.lines.map((l) => [l.kind, l.name])).toEqual([['item', 'مياه']])
+    expect(o.total).toBe(1000)
+  })
+
   it('uses current DB prices, not prices sent by the client', () => {
     const tampered = { ...largeOnions(1), unitPrice: 1 }
     const o = repo.createOrder({ clientRef: 't', userId: adminId(), type: 'takeaway', lines: [tampered], received: 100000 }, at('2026-11-21T12:00:00'))
